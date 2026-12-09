@@ -1,11 +1,11 @@
 @echo off
-rem Builds and tests the whole workspace, logging to target\r3-check.log
+rem Runs all tests, logging to logs\check.log
 setlocal
 cd /d "%~dp0.."
-if not exist target mkdir target
-set "LOG=target\r3-check.log"
+if not exist logs mkdir logs
+set "LOG=logs\check.log"
 echo === r3 check started %DATE% %TIME% > "%LOG%"
-cargo test --workspace --no-fail-fast --color never >> "%LOG%" 2>&1
+cargo test -p r3-core -p r3-cli --no-fail-fast --color never >> "%LOG%" 2>&1
 set "RC=%ERRORLEVEL%"
 echo === EXIT %RC% >> "%LOG%"
 type "%LOG%"

@@ -124,3 +124,31 @@ async fn plain_http_is_not_served() {
     let _ = tokio::time::timeout(std::time::Duration::from_secs(5), tcp.read_to_end(&mut buf)).await;
     assert!(!String::from_utf8_lossy(&buf).contains("Test"), "share list leaked over plain HTTP");
 }
+
+#[tokio::test]
+async fn discovery_finds_local_server() {
+    // Loopback only, so the test never triggers a Windows Firewall prompt.
+    use r3_core::discovery::{discover_at, respond_on, Announcement, DISCOVERY_PORT};
+    use std::net::Ipv4Addr;
+    let ann = Announcement { port: 7878, fingerprint: "AB:CD".into(), shares: vec!["Movies".into()] };
+    let responder = tokio::spawn(respond_on(Ipv4Addr::LOCALHOST, ann));
+    tokio::time::sleep(std::time::Duration::from_millis(200)).await;
+    if responder.is_finished() {
+        eprintln!("skipping: discovery port 7879 is busy (is R3-Drive running?)");
+        return;
+    }
+    let target = std::net::SocketAddr::from((Ipv4Addr::LOCALHOST, DISCOVERY_PORT));
+    let found = discover_at(&[target], Ipv4Addr::LOCALHOST, std::time::Duration::from_millis(800))
+        .await
+        .unwrap();
+    responder.abort();
+    assert!(found.iter().any(|f| f.shares == ["Movies"] && f.addr.port() == 7878), "{found:?}");
+}
+
+#[test]
+fn parses_addresses_with_default_port() {
+    use r3_core::discovery::parse_addr;
+    assert_eq!(parse_addr("192.168.1.20").unwrap().to_string(), "192.168.1.20:7878");
+    assert_eq!(parse_addr(" 10.0.0.5:9000 ").unwrap().to_string(), "10.0.0.5:9000");
+    assert!(parse_addr("not an address").is_none());
+}

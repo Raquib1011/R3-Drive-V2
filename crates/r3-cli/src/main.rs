@@ -1,6 +1,6 @@
 use std::{
     io::Write,
-    net::{IpAddr, SocketAddr, UdpSocket},
+    net::SocketAddr,
     path::{Path, PathBuf},
     process::ExitCode,
     time::{Duration, Instant},
@@ -9,6 +9,7 @@ use std::{
 use clap::{Parser, Subcommand};
 use r3_core::{
     client::{fetch_fingerprint, Client},
+    discovery::{self, lan_ips},
     kdf,
     known::KnownServers,
     portable,
@@ -16,8 +17,6 @@ use r3_core::{
     share::Share,
     tls::{format_fingerprint, Fingerprint, TlsIdentity},
 };
-
-const DEFAULT_PORT: u16 = 7878;
 
 type AnyResult<T> = Result<T, Box<dyn std::error::Error>>;
 
@@ -43,6 +42,8 @@ enum Cmd {
         #[arg(long, default_value = "0.0.0.0:7878")]
         bind: SocketAddr,
     },
+    /// Find R3-Drive servers on the local network
+    Find,
     /// Check a server's fingerprint and remember it as trusted
     Trust {
         /// Server address, e.g. 192.168.1.20 or 192.168.1.20:7878
@@ -85,6 +86,7 @@ async fn main() -> ExitCode {
 async fn run(cli: Cli) -> AnyResult<()> {
     match cli.cmd {
         Cmd::Serve { folder, name, bind } => serve(folder, name, bind).await,
+        Cmd::Find => find().await,
         Cmd::Trust { addr } => trust(&addr).await,
         Cmd::Untrust { addr } => untrust(&addr),
         Cmd::Shares { addr } => {
@@ -137,7 +139,36 @@ async fn serve(folder: PathBuf, name: String, bind: SocketAddr) -> AnyResult<()>
     println!("If Windows asks about the firewall, allow access on Private networks only.");
     println!("Ctrl+C to stop.");
 
+    let announcement = discovery::Announcement {
+        port,
+        fingerprint: format_fingerprint(&fp),
+        shares: vec![share.name.clone()],
+    };
+    tokio::spawn(async move {
+        if let Err(e) = discovery::respond(announcement).await {
+            eprintln!("(LAN discovery unavailable: {e})");
+        }
+    });
     serve_tls(listener, AppState::new(vec![share], fp), identity.server_config()?).await?;
+    Ok(())
+}
+
+async fn find() -> AnyResult<()> {
+    println!("Searching the local network...");
+    let found = discovery::discover(Duration::from_millis(1500)).await?;
+    if found.is_empty() {
+        println!("No servers found. Make sure sharing is on and the firewall allows R3-Drive.");
+    }
+    let k = known()?;
+    for f in found {
+        let trusted = k.get(&f.addr.to_string()).map(|fp| format_fingerprint(&fp)) == Some(f.fingerprint.clone());
+        println!(
+            "{}  [{}]{}",
+            f.addr,
+            f.shares.join(", "),
+            if trusted { "  (trusted)" } else { "  (run: r3 trust ...)" }
+        );
+    }
     Ok(())
 }
 
@@ -156,25 +187,6 @@ fn new_password() -> AnyResult<String> {
     }
 }
 
-/// This PC's LAN addresses. Connecting a UDP socket sends nothing; it just
-/// asks the OS which local address would be used for that destination.
-fn lan_ips() -> Vec<IpAddr> {
-    let mut out = Vec::new();
-    for probe in ["192.168.254.254:9", "10.254.254.254:9", "172.31.254.254:9"] {
-        let Ok(sock) = UdpSocket::bind("0.0.0.0:0") else { continue };
-        if sock.connect(probe).is_err() {
-            continue;
-        }
-        if let Ok(local) = sock.local_addr() {
-            let ip = local.ip();
-            if !ip.is_loopback() && !ip.is_unspecified() && !out.contains(&ip) {
-                out.push(ip);
-            }
-        }
-    }
-    out
-}
-
 fn print_fingerprint(fp: &Fingerprint) {
     let text = format_fingerprint(fp);
     let groups: Vec<&str> = text.split(':').collect();
@@ -186,13 +198,8 @@ fn print_fingerprint(fp: &Fingerprint) {
 // ---------- client side ----------
 
 fn parse_addr(s: &str) -> AnyResult<SocketAddr> {
-    if let Ok(a) = s.parse::<SocketAddr>() {
-        return Ok(a);
-    }
-    if let Ok(ip) = s.parse::<IpAddr>() {
-        return Ok(SocketAddr::new(ip, DEFAULT_PORT));
-    }
-    Err(format!("\"{s}\" is not an address like 192.168.1.20 or 192.168.1.20:7878").into())
+    discovery::parse_addr(s)
+        .ok_or_else(|| format!("\"{s}\" is not an address like 192.168.1.20 or 192.168.1.20:7878").into())
 }
 
 fn known() -> AnyResult<KnownServers> {

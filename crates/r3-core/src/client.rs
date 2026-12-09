@@ -243,6 +243,19 @@ impl Client {
         self.get_json(&uri, Some(&session.token)).await
     }
 
+    /// Raw GET of a file, passing `range` through. For streaming proxies:
+    /// the caller handles the status code (200, 206, 416, errors).
+    pub async fn fetch(
+        &self,
+        session: &Session,
+        remote: &str,
+        range: Option<&str>,
+    ) -> Result<hyper::Response<hyper::body::Incoming>> {
+        let uri = format!("/api/shares/{}/file/{}", session.share_id, encode_path(remote));
+        let extra: Vec<_> = range.map(|r| (header::RANGE, r.to_string())).into_iter().collect();
+        self.send(Method::GET, &uri, Some(&session.token), &extra, None).await
+    }
+
     /// Downloads `remote` to `dest`. If `dest` already holds part of the
     /// file, only the rest is fetched. `progress(done, total)` is called as
     /// data arrives. Returns the final size.

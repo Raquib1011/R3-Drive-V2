@@ -76,10 +76,16 @@ if (-not (Test-Path (Join-Path $CargoHome "bin\rustup.exe"))) {
 # ---------- 5. Machine-local cargo config (not committed to the repo) ----------
 $linker = ($MingwDir -replace '\\', '/') + "/bin/gcc.exe"
 $tmpFwd = $TmpDir -replace '\\', '/'
+$targetFwd = (Join-Path $DevRoot "target") -replace '\\', '/'
 @"
 # Written by R3-Drive-V2 scripts/setup-toolchain.ps1
 [target.x86_64-pc-windows-gnu]
 linker = "$linker"
+
+# MinGW's windres (used by Tauri for the .exe icon) breaks on paths with
+# spaces, so build output lives here instead of <project>\target.
+[build]
+target-dir = "$targetFwd"
 
 # Force rustc, the linker, build scripts and tests to use $TmpDir instead of C:\...\AppData\Local\Temp
 [env]

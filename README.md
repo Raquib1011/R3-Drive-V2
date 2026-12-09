@@ -6,7 +6,8 @@ Share a folder from your PC to other PCs on the same local network. No internet,
 
 - **Step 1 (done):** folder listing, file serving with HTTP Range (seeking, resumable downloads), path-traversal protection.
 - **Step 2 (done):** TLS with a self-signed certificate made on first run, SPAKE2 password login over Argon2id hashes, session tokens, wrong-password lockout, LAN binding, and a CLI client (`trust`, `shares`, `ls`, `get`).
-- **Next:** desktop GUI (Tauri 2), LAN discovery and QR codes, then Android.
+- **Step 3 (done):** desktop app (Tauri 2) with LAN discovery, QR code, file browser, resumable downloads and in-app streaming, plus a portable release folder.
+- **Next:** Android (Tauri 2 mobile).
 
 ## Layout
 
@@ -14,9 +15,12 @@ Share a folder from your PC to other PCs on the same local network. No internet,
 crates/
   r3-core/   library: shares, safe paths, TLS, auth, HTTPS server and client (reused by the GUI and Android)
   r3-cli/    the `r3` command-line app
+  r3-desktop/  the R3-Drive desktop app (Tauri 2; UI in ui/, no Node.js needed)
 scripts/
   setup-toolchain.ps1   one-time Rust + MinGW setup on H: (nothing on C:)
-  check.cmd             build + run all tests, log in target\r3-check.log
+  check.cmd             run all tests, log in logs\check.log
+  build-desktop.cmd     build the desktop app (debug) and start it
+  package.cmd           release build into dist\R3-Drive\ (portable folder)
 ```
 
 ## Toolchain (Windows, nothing on C:)
@@ -27,13 +31,24 @@ Uses the GNU toolchain (`x86_64-pc-windows-gnu`) with a portable WinLibs MinGW, 
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-toolchain.ps1 -RemoveOldC
 ```
 
-This puts rustup, cargo, MinGW and all build temp files under `H:\dev` (change with `-DevRoot`). Reopen VS Code afterwards.
+This puts rustup, cargo, MinGW, build output (`H:\dev\target`) and all build temp files under `H:\dev` (change with `-DevRoot`). Reopen VS Code afterwards. Build output lives outside the project because MinGW's `windres` (used for the app icon) can't handle spaces in paths.
 
-## Use
+## Desktop app
+
+Double-click `scripts\build-desktop.cmd` (or run `cargo run -p r3-desktop`).
+
+- **Share tab:** add folders, give each a name and password, press *Start sharing*. It shows this PC's address, the certificate fingerprint and a QR code (address + fingerprint only).
+- **Connect tab:** nearby servers appear automatically (or type an address). The first time, compare the fingerprint with the sharing PC's screen, then trust it. Pick a share, enter its password, browse, download (resumable) or press *Play* to stream video/audio in the app.
+
+Streaming goes through a small proxy on `127.0.0.1` with a random secret in the URL, so the in-app player (or VLC via *Copy stream link*) can seek while the real connection stays pinned and authenticated. WebView2's profile is kept in `r3-data\webview\`, not AppData.
+
+For a portable copy, run `scripts\package.cmd`: it builds release versions of `R3-Drive.exe` and `r3.exe` into `dist\R3-Drive\`, together with `WebView2Loader.dll`, which the app needs beside it. Copy that folder anywhere (a USB stick works). It needs Microsoft's WebView2 runtime, which Windows 10/11 already include.
+
+## Command line
 
 ```powershell
 cargo test
-cargo build --release          # the app is target\release\r3.exe
+cargo build --release          # outputs go to H:\dev\target\release\
 ```
 
 **On the PC with the files:**
@@ -47,6 +62,7 @@ It asks you to choose a password, then prints the certificate fingerprint and th
 **On another PC:**
 
 ```powershell
+r3 find                            # lists R3-Drive servers on the network
 r3 trust 192.168.1.20              # shows the fingerprint; type y only if it matches the sharing PC's screen
 r3 shares 192.168.1.20
 r3 ls 192.168.1.20 Movies          # asks for the password
@@ -74,6 +90,7 @@ Send the token as `Authorization: Bearer <token>`, or `?token=<token>` for media
 
 ## Security design
 
+- **Discovery** (UDP port 7879) only announces port, fingerprint and share names. It's a hint: you still compare the fingerprint before trusting.
 - **Portable:** everything the app writes goes next to the executable (`r3-data\` for the certificate, key and trusted servers, `r3-downloads\` for downloads). It never uses AppData, temp folders or the C: drive.
 - **Passwords are never sent automatically.** The sharer tells people in person. QR codes and discovery carry only the address and certificate fingerprint.
 - **The password never crosses the network, not even hashed.** The server keeps only `Argon2id(password, salt)`. Client and server prove they know it with SPAKE2, so an eavesdropper or a fake server can't test guesses offline.
