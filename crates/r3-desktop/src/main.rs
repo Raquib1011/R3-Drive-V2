@@ -28,11 +28,7 @@ use r3_core::{
     tls::{format_fingerprint, parse_fingerprint, Fingerprint, TlsIdentity},
 };
 use serde::{Deserialize, Serialize};
-use tauri::{
-    async_runtime::JoinHandle,
-    window::{Effect, EffectsBuilder},
-    AppHandle, Emitter, State, WebviewUrl, WebviewWindowBuilder,
-};
+use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, State, WebviewUrl, WebviewWindowBuilder};
 
 type CmdResult<T> = Result<T, String>;
 
@@ -382,20 +378,6 @@ fn open_folder(path: String) -> CmdResult<()> {
     std::process::Command::new("explorer").arg(p).spawn().map(|_| ()).map_err(err)
 }
 
-/// The see-through backdrop, picked so dragging and resizing stay smooth.
-/// Acrylic lags behind the cursor on Windows 10 (1903+) and Windows 11, so:
-/// - Windows 11: Mica, the system's own lag-free backdrop.
-/// - Windows 10: classic blur-behind, which is smooth there.
-fn glass_effect() -> Effect {
-    #[cfg(windows)]
-    {
-        if windows_version::OsVersion::current().build >= 22000 {
-            return Effect::Mica;
-        }
-    }
-    Effect::Blur
-}
-
 fn main() {
     let data_dir = portable::data_dir().expect("cannot create r3-data next to R3-Drive.exe");
     let conns: Conns = Arc::new(Mutex::new(HashMap::new()));
@@ -411,17 +393,15 @@ fn main() {
                 next_conn: AtomicU64::new(1),
                 proxy,
             });
-            // Frosted glass: a transparent, frameless window over a Windows
-            // backdrop effect (see `glass_effect`). The UI draws its own title bar.
+            // Frameless window: the UI draws its own title bar, so the app looks
+            // the same on every Windows version.
             // WebView2 would otherwise keep its profile in AppData on C:.
             WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()))
                 .title("R3-Drive")
                 .inner_size(1100.0, 740.0)
                 .min_inner_size(820.0, 560.0)
                 .decorations(false)
-                .transparent(true)
                 .shadow(true)
-                .effects(EffectsBuilder::new().effect(glass_effect()).build())
                 .data_directory(data_dir.join("webview"))
                 .build()?;
             Ok(())

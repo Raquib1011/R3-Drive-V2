@@ -37,7 +37,7 @@ This puts rustup, cargo, MinGW, build output (`H:\dev\target`) and all build tem
 
 ## Desktop app
 
-Double-click `scripts\build-desktop.cmd`. It builds the Rust UI with `trunk build --release` (in `crates\r3-ui`), then the app, and starts it. The window is frosted glass with its own title bar: blur-behind on Windows 10, Mica on Windows 11 (both drag smoothly). No JavaScript is written by hand: the UI is Rust, and the only JS is the small loader Trunk generates and Tauri's own bridge.
+Double-click `scripts\build-desktop.cmd`. It builds the Rust UI with `trunk build --release` (in `crates\r3-ui`), then the app, and starts it. The window has a clean dark theme and its own title bar, and looks the same on every Windows version. No JavaScript is written by hand: the UI is Rust, and the only JS is the small loader Trunk generates and Tauri's own bridge.
 
 - **Share tab:** add folders, give each a name and password, press *Start sharing*. It shows this PC's address, the certificate fingerprint and a QR code (address + fingerprint only).
 - **Connect tab:** nearby servers appear automatically (or type an address). The first time, compare the fingerprint with the sharing PC's screen, then trust it. Pick a share, enter its password, browse, download (resumable) or press *Play* to stream video/audio in the app.

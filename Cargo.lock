@@ -3654,7 +3654,6 @@ dependencies = [
  "tauri",
  "tauri-build",
  "tokio",
- "windows-version",
 ]
 
 [[package]]
