@@ -21,6 +21,11 @@ copy /y "%TARGET%\release\R3-Drive.exe" "dist\R3-Drive\" >> "%LOG%"
 copy /y "%TARGET%\release\r3.exe" "dist\R3-Drive\" >> "%LOG%"
 rem The GNU build loads WebView2 through this DLL, so it must sit beside the exe.
 copy /y "%TARGET%\release\WebView2Loader.dll" "dist\R3-Drive\" >> "%LOG%"
+rem The sharing PC runs this once so other devices on the LAN can connect.
+copy /y "scripts\Allow-LAN-Access.cmd" "dist\R3-Drive\" >> "%LOG%"
+copy /y "scripts\Remove-LAN-Access.cmd" "dist\R3-Drive\" >> "%LOG%"
+copy /y "scripts\firewall.ps1" "dist\R3-Drive\" >> "%LOG%"
+copy /y "scripts\README-friends.txt" "dist\R3-Drive\README.txt" >> "%LOG%"
 echo === COPIED >> "%LOG%"
 explorer "dist\R3-Drive"
 exit /b 0

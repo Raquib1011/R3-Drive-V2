@@ -42,7 +42,7 @@ Double-click `scripts\build-desktop.cmd` (or run `cargo run -p r3-desktop`).
 
 Streaming goes through a small proxy on `127.0.0.1` with a random secret in the URL, so the in-app player (or VLC via *Copy stream link*) can seek while the real connection stays pinned and authenticated. WebView2's profile is kept in `r3-data\webview\`, not AppData.
 
-For a portable copy, run `scripts\package.cmd`: it builds release versions of `R3-Drive.exe` and `r3.exe` into `dist\R3-Drive\`, together with `WebView2Loader.dll`, which the app needs beside it. Copy that folder anywhere (a USB stick works). It needs Microsoft's WebView2 runtime, which Windows 10/11 already include.
+For a portable copy, run `scripts\package.cmd`: it builds release versions of `R3-Drive.exe` and `r3.exe` into `dist\R3-Drive\`, together with `WebView2Loader.dll`, which the app needs beside it. Copy that folder anywhere (a USB stick works). On a PC that will share folders, double-click `Allow-LAN-Access.cmd` once: it opens only R3-Drive's ports (7878, 7879), only to devices on your local network, only on Private networks. Internet and other apps are unaffected; `Remove-LAN-Access.cmd` undoes it. It needs Microsoft's WebView2 runtime, which Windows 10/11 already include.
 
 ## Command line
 
