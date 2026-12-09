@@ -1,0 +1,297 @@
+//! HTTPS client for an R3-Drive server: pins the server certificate, runs the
+//! password handshake, lists folders and downloads files with resume.
+//! Shared by the CLI now and the GUI / Android app later.
+
+use std::{
+    net::SocketAddr,
+    path::Path,
+    sync::{Arc, Mutex},
+    time::Duration,
+};
+
+use http_body_util::{BodyExt, Full};
+use hyper::{body::Bytes, header, Method, Request, StatusCode};
+use hyper_util::rt::TokioIo;
+use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
+use rustls::pki_types::ServerName;
+use serde::{de::DeserializeOwned, Serialize};
+use tokio::{io::AsyncWriteExt, net::TcpStream};
+use tokio_rustls::TlsConnector;
+use uuid::Uuid;
+
+use crate::{
+    auth::{
+        b64, unb64, AuthError, AuthParams, ClientHandshake, FinishRequest, FinishResponse, StartRequest,
+        StartResponse,
+    },
+    server::{Entry, ErrorBody},
+    share::ShareInfo,
+    tls::{self, Fingerprint},
+};
+
+#[derive(Debug, thiserror::Error)]
+pub enum ClientError {
+    #[error("network error: {0}")]
+    Io(#[from] std::io::Error),
+    #[error("HTTP error: {0}")]
+    Http(#[from] hyper::Error),
+    #[error("{0}")]
+    Auth(#[from] AuthError),
+    #[error("this is not the trusted server: its certificate fingerprint is different")]
+    WrongServer,
+    #[error("not found")]
+    NotFound,
+    #[error("not logged in, or the session expired")]
+    Unauthorized,
+    #[error("server error {0}: {1}")]
+    Server(StatusCode, String),
+    #[error("unexpected response from server: {0}")]
+    Protocol(String),
+}
+
+type Result<T> = std::result::Result<T, ClientError>;
+
+/// A logged-in session for one share. Keep it in memory only.
+pub struct Session {
+    pub share_id: Uuid,
+    token: String,
+}
+
+impl Session {
+    pub fn token(&self) -> &str {
+        &self.token
+    }
+}
+
+pub struct Client {
+    addr: SocketAddr,
+    fingerprint: Fingerprint,
+    connector: TlsConnector,
+    seen: Arc<Mutex<Option<Fingerprint>>>,
+}
+
+const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+
+fn protocol(e: impl std::fmt::Display) -> ClientError {
+    ClientError::Protocol(e.to_string())
+}
+
+fn error_from(status: StatusCode, body: &[u8]) -> ClientError {
+    let Ok(e) = serde_json::from_slice::<ErrorBody>(body) else {
+        return ClientError::Server(status, String::from_utf8_lossy(body).into_owned());
+    };
+    match e.error.as_str() {
+        "wrong_password" => AuthError::WrongPassword { attempts_left: e.attempts_left.unwrap_or(0) }.into(),
+        "locked" => AuthError::Locked { retry_after: Duration::from_secs(e.retry_after.unwrap_or(60)) }.into(),
+        "not_found" => ClientError::NotFound,
+        "unauthorized" => ClientError::Unauthorized,
+        _ => ClientError::Server(status, e.error),
+    }
+}
+
+/// Encodes a share-relative path for use in a URL path, segment by segment.
+fn encode_path(path: &str) -> String {
+    path.split(['/', '\\'])
+        .filter(|s| !s.is_empty())
+        .map(|s| utf8_percent_encode(s, NON_ALPHANUMERIC).to_string())
+        .collect::<Vec<_>>()
+        .join("/")
+}
+
+/// Connects without trusting anything and returns the fingerprint of the
+/// certificate the server presents. Sends no data. Show the result to the
+/// user so they can compare it with the one on the sharing computer.
+pub async fn fetch_fingerprint(addr: SocketAddr) -> Result<Fingerprint> {
+    let (cfg, seen) = tls::client_config(None);
+    let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
+        .await
+        .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+    let _ = TlsConnector::from(cfg).connect(ServerName::from(addr.ip()), tcp).await;
+    let fp = *seen.lock().unwrap_or_else(|e| e.into_inner());
+    fp.ok_or_else(|| protocol("server did not present a certificate"))
+}
+
+impl Client {
+    pub fn new(addr: SocketAddr, fingerprint: Fingerprint) -> Self {
+        let (cfg, seen) = tls::client_config(Some(fingerprint));
+        Self { addr, fingerprint, connector: TlsConnector::from(cfg), seen }
+    }
+
+    pub fn addr(&self) -> SocketAddr {
+        self.addr
+    }
+
+    async fn send(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        extra: &[(header::HeaderName, String)],
+        body: Option<Vec<u8>>,
+    ) -> Result<hyper::Response<hyper::body::Incoming>> {
+        let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(self.addr))
+            .await
+            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+        tcp.set_nodelay(true)?;
+        let tls = self
+            .connector
+            .connect(ServerName::from(self.addr.ip()), tcp)
+            .await
+            .map_err(|e| {
+                let seen = *self.seen.lock().unwrap_or_else(|p| p.into_inner());
+                match seen {
+                    Some(fp) if fp != self.fingerprint => ClientError::WrongServer,
+                    _ => ClientError::Io(e),
+                }
+            })?;
+        let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
+        tokio::spawn(async move {
+            let _ = conn.await;
+        });
+
+        let mut b = Request::builder()
+            .method(method)
+            .uri(path)
+            .header(header::HOST, self.addr.to_string());
+        if let Some(t) = token {
+            b = b.header(header::AUTHORIZATION, format!("Bearer {t}"));
+        }
+        for (k, v) in extra {
+            b = b.header(k, v);
+        }
+        if body.is_some() {
+            b = b.header(header::CONTENT_TYPE, "application/json");
+        }
+        let req = b.body(Full::new(Bytes::from(body.unwrap_or_default()))).map_err(protocol)?;
+        Ok(sender.send_request(req).await?)
+    }
+
+    async fn read_json<T: DeserializeOwned>(res: hyper::Response<hyper::body::Incoming>) -> Result<T> {
+        let status = res.status();
+        let bytes = res.into_body().collect().await?.to_bytes();
+        if status.is_success() {
+            serde_json::from_slice(&bytes).map_err(protocol)
+        } else {
+            Err(error_from(status, &bytes))
+        }
+    }
+
+    async fn get_json<T: DeserializeOwned>(&self, path: &str, token: Option<&str>) -> Result<T> {
+        Self::read_json(self.send(Method::GET, path, token, &[], None).await?).await
+    }
+
+    async fn post_json<B: Serialize, T: DeserializeOwned>(&self, path: &str, body: &B) -> Result<T> {
+        let body = serde_json::to_vec(body).map_err(protocol)?;
+        Self::read_json(self.send(Method::POST, path, None, &[], Some(body)).await?).await
+    }
+
+    pub async fn shares(&self) -> Result<Vec<ShareInfo>> {
+        self.get_json("/api/shares", None).await
+    }
+
+    /// Finds a share by name (case-insensitive).
+    pub async fn find_share(&self, name: &str) -> Result<ShareInfo> {
+        self.shares()
+            .await?
+            .into_iter()
+            .find(|s| s.name.eq_ignore_ascii_case(name.trim()))
+            .ok_or(ClientError::NotFound)
+    }
+
+    /// SPAKE2 login. The password never leaves this function.
+    pub async fn login(&self, share_id: Uuid, password: &str) -> Result<Session> {
+        let p: AuthParams = self.get_json(&format!("/api/shares/{share_id}/auth"), None).await?;
+        let salt = unb64(&p.salt).ok_or_else(|| protocol("bad salt"))?;
+        let password = password.to_string();
+        let params = p.params;
+        let hs = tokio::task::spawn_blocking(move || ClientHandshake::start(&password, &salt, params))
+            .await
+            .map_err(protocol)??;
+
+        let start: StartResponse = self
+            .post_json(
+                &format!("/api/shares/{share_id}/auth/start"),
+                &StartRequest { msg: b64(hs.message()) },
+            )
+            .await?;
+        let msg_b = unb64(&start.msg).ok_or_else(|| protocol("bad SPAKE2 message"))?;
+        let confirm = hs.finish(&msg_b, self.fingerprint, share_id)?;
+
+        let fin: FinishResponse = self
+            .post_json(
+                &format!("/api/shares/{share_id}/auth/finish"),
+                &FinishRequest { handshake: start.handshake, confirm: b64(&confirm.client_tag) },
+            )
+            .await?;
+        let server_tag = unb64(&fin.confirm).ok_or_else(|| protocol("bad confirmation"))?;
+        confirm.verify_server(&server_tag)?;
+        Ok(Session { share_id, token: fin.token })
+    }
+
+    pub async fn logout(&self, session: Session) -> Result<()> {
+        let path = format!("/api/shares/{}/auth/logout", session.share_id);
+        self.send(Method::POST, &path, Some(&session.token), &[], None).await?;
+        Ok(())
+    }
+
+    pub async fn list(&self, session: &Session, path: &str) -> Result<Vec<Entry>> {
+        let uri = format!(
+            "/api/shares/{}/list?path={}",
+            session.share_id,
+            utf8_percent_encode(path, NON_ALPHANUMERIC)
+        );
+        self.get_json(&uri, Some(&session.token)).await
+    }
+
+    /// Downloads `remote` to `dest`. If `dest` already holds part of the
+    /// file, only the rest is fetched. `progress(done, total)` is called as
+    /// data arrives. Returns the final size.
+    pub async fn download(
+        &self,
+        session: &Session,
+        remote: &str,
+        dest: &Path,
+        mut progress: impl FnMut(u64, Option<u64>),
+    ) -> Result<u64> {
+        let uri = format!("/api/shares/{}/file/{}", session.share_id, encode_path(remote));
+        let existing = tokio::fs::metadata(dest).await.map(|m| m.len()).unwrap_or(0);
+        let extra = if existing > 0 {
+            vec![(header::RANGE, format!("bytes={existing}-"))]
+        } else {
+            Vec::new()
+        };
+        let res = self.send(Method::GET, &uri, Some(&session.token), &extra, None).await?;
+        let status = res.status();
+        let len: Option<u64> = res
+            .headers()
+            .get(header::CONTENT_LENGTH)
+            .and_then(|v| v.to_str().ok())
+            .and_then(|v| v.parse().ok());
+
+        let (mut file, mut done) = match status {
+            StatusCode::PARTIAL_CONTENT => {
+                (tokio::fs::OpenOptions::new().append(true).open(dest).await?, existing)
+            }
+            StatusCode::OK => (tokio::fs::File::create(dest).await?, 0),
+            // We already have the whole file.
+            StatusCode::RANGE_NOT_SATISFIABLE if existing > 0 => return Ok(existing),
+            _ => {
+                let bytes = res.into_body().collect().await?.to_bytes();
+                return Err(error_from(status, &bytes));
+            }
+        };
+        let total = len.map(|n| n + done);
+
+        let mut body = res.into_body();
+        while let Some(frame) = body.frame().await {
+            let frame = frame?;
+            if let Some(data) = frame.data_ref() {
+                file.write_all(data).await?;
+                done += data.len() as u64;
+                progress(done, total);
+            }
+        }
+        file.flush().await?;
+        Ok(done)
+    }
+}

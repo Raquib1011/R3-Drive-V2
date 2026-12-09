@@ -85,7 +85,10 @@ linker = "$linker"
 [env]
 TEMP = { value = "$tmpFwd", force = true }
 TMP  = { value = "$tmpFwd", force = true }
-"@ | Set-Content -Encoding UTF8 (Join-Path $CargoHome "config.toml")
+"@ -replace "`r`n", "`n" | ForEach-Object {
+    # Windows PowerShell 5's "-Encoding UTF8" adds a BOM; write plain UTF-8 instead.
+    [IO.File]::WriteAllText((Join-Path $CargoHome "config.toml"), $_, (New-Object Text.UTF8Encoding $false))
+}
 
 # ---------- 6. Persist user environment ----------
 [Environment]::SetEnvironmentVariable("RUSTUP_HOME", $RustupHome, "User")

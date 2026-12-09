@@ -1,46 +1,15 @@
-//! Tests create their sandboxes inside `target/` (CARGO_TARGET_TMPDIR),
-//! so even the test suite never writes to the system temp folder.
+//! Step 1 behaviour: safe paths, listing, Range downloads. HTTP tests log in
+//! first, since every share is password-protected now.
 
-use std::fs;
+mod common;
 
-use axum::{
-    body::Body,
-    http::{header, Request, StatusCode},
-    Router,
-};
-use http_body_util::BodyExt;
+use axum::http::StatusCode;
+use common::*;
 use r3_core::{
     safe_path::{self, PathError},
-    server::{router, AppState, Entry},
-    share::{Share, ShareInfo},
+    server::{AppState, Entry},
+    share::ShareInfo,
 };
-use tower::ServiceExt;
-
-/// Layout:
-///   <tmp>/secret.txt          (outside the share - must never be reachable)
-///   <tmp>/shared/hello.txt
-///   <tmp>/shared/sub/inner.txt
-fn setup() -> (tempfile::TempDir, Share) {
-    let tmp = tempfile::tempdir_in(env!("CARGO_TARGET_TMPDIR")).unwrap();
-    let shared = tmp.path().join("shared");
-    fs::create_dir_all(shared.join("sub")).unwrap();
-    fs::write(shared.join("hello.txt"), b"hello world").unwrap();
-    fs::write(shared.join("sub").join("inner.txt"), b"inner").unwrap();
-    fs::write(tmp.path().join("secret.txt"), b"top secret").unwrap();
-    let share = Share::new("Test", &shared).unwrap();
-    (tmp, share)
-}
-
-async fn get(app: Router, uri: &str, range: Option<&str>) -> (StatusCode, Vec<u8>) {
-    let mut builder = Request::builder().uri(uri);
-    if let Some(r) = range {
-        builder = builder.header(header::RANGE, r);
-    }
-    let res = app.oneshot(builder.body(Body::empty()).unwrap()).await.unwrap();
-    let status = res.status();
-    let body = res.into_body().collect().await.unwrap().to_bytes().to_vec();
-    (status, body)
-}
 
 // ---------- safe_path ----------
 
@@ -107,23 +76,26 @@ fn symlink_escape_is_blocked() {
 // ---------- HTTP ----------
 
 #[tokio::test]
-async fn lists_shares_without_real_paths() {
+async fn lists_shares_without_real_paths_or_secrets() {
     let (_tmp, share) = setup();
-    let app = router(AppState::new(vec![share.clone()]));
-    let (status, body) = get(app, "/api/shares", None).await;
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
+    let (status, body) = get(&app, "/api/shares", None, None).await;
     assert_eq!(status, StatusCode::OK);
     let shares: Vec<ShareInfo> = serde_json::from_slice(&body).unwrap();
     assert_eq!(shares.len(), 1);
     assert_eq!(shares[0].name, "Test");
     let text = String::from_utf8(body).unwrap();
     assert!(!text.contains("shared"), "real folder path leaked: {text}");
+    assert!(!text.contains("salt"), "auth data leaked: {text}");
 }
 
 #[tokio::test]
 async fn lists_root_folders_first() {
     let (_tmp, share) = setup();
-    let uri = format!("/api/shares/{}/list", share.id);
-    let (status, body) = get(router(AppState::new(vec![share])), &uri, None).await;
+    let id = share.id;
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
+    let token = login(&app, id, PASSWORD).await.unwrap();
+    let (status, body) = get(&app, &format!("/api/shares/{id}/list"), Some(&token), None).await;
     assert_eq!(status, StatusCode::OK);
     let entries: Vec<Entry> = serde_json::from_slice(&body).unwrap();
     let names: Vec<_> = entries.iter().map(|e| e.name.as_str()).collect();
@@ -135,8 +107,10 @@ async fn lists_root_folders_first() {
 #[tokio::test]
 async fn lists_subfolder() {
     let (_tmp, share) = setup();
-    let uri = format!("/api/shares/{}/list?path=sub", share.id);
-    let (_, body) = get(router(AppState::new(vec![share])), &uri, None).await;
+    let id = share.id;
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
+    let token = login(&app, id, PASSWORD).await.unwrap();
+    let (_, body) = get(&app, &format!("/api/shares/{id}/list?path=sub"), Some(&token), None).await;
     let entries: Vec<Entry> = serde_json::from_slice(&body).unwrap();
     assert_eq!(entries.len(), 1);
     assert_eq!(entries[0].name, "inner.txt");
@@ -145,8 +119,22 @@ async fn lists_subfolder() {
 #[tokio::test]
 async fn downloads_full_file() {
     let (_tmp, share) = setup();
-    let uri = format!("/api/shares/{}/file/hello.txt", share.id);
-    let (status, body) = get(router(AppState::new(vec![share])), &uri, None).await;
+    let id = share.id;
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
+    let token = login(&app, id, PASSWORD).await.unwrap();
+    let (status, body) = get(&app, &format!("/api/shares/{id}/file/hello.txt"), Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(body, b"hello world");
+}
+
+#[tokio::test]
+async fn token_in_query_works_for_media_players() {
+    let (_tmp, share) = setup();
+    let id = share.id;
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
+    let token = login(&app, id, PASSWORD).await.unwrap();
+    let q = percent_encoding::utf8_percent_encode(&token, percent_encoding::NON_ALPHANUMERIC).to_string();
+    let (status, body) = get(&app, &format!("/api/shares/{id}/file/hello.txt?token={q}"), None, None).await;
     assert_eq!(status, StatusCode::OK);
     assert_eq!(body, b"hello world");
 }
@@ -154,8 +142,11 @@ async fn downloads_full_file() {
 #[tokio::test]
 async fn range_request_returns_partial_content() {
     let (_tmp, share) = setup();
-    let uri = format!("/api/shares/{}/file/hello.txt", share.id);
-    let (status, body) = get(router(AppState::new(vec![share])), &uri, Some("bytes=6-10")).await;
+    let id = share.id;
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
+    let token = login(&app, id, PASSWORD).await.unwrap();
+    let uri = format!("/api/shares/{id}/file/hello.txt");
+    let (status, body) = get(&app, &uri, Some(&token), Some("bytes=6-10")).await;
     assert_eq!(status, StatusCode::PARTIAL_CONTENT);
     assert_eq!(body, b"world");
 }
@@ -164,22 +155,22 @@ async fn range_request_returns_partial_content() {
 async fn http_traversal_never_leaks_secret() {
     let (_tmp, share) = setup();
     let id = share.id;
-    let app = router(AppState::new(vec![share]));
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
+    let token = login(&app, id, PASSWORD).await.unwrap();
     for path in ["../secret.txt", "%2e%2e/secret.txt", "%2e%2e%2fsecret.txt", "..%5csecret.txt"] {
-        let uri = format!("/api/shares/{id}/file/{path}");
-        let (status, body) = get(app.clone(), &uri, None).await;
+        let (status, body) = get(&app, &format!("/api/shares/{id}/file/{path}"), Some(&token), None).await;
         assert_ne!(status, StatusCode::OK, "{path}");
         assert!(!String::from_utf8_lossy(&body).contains("top secret"), "{path}");
     }
-    let (status, _) = get(app, &format!("/api/shares/{id}/list?path=.."), None).await;
+    let (status, _) = get(&app, &format!("/api/shares/{id}/list?path=.."), Some(&token), None).await;
     assert_eq!(status, StatusCode::BAD_REQUEST);
 }
 
 #[tokio::test]
 async fn unknown_share_is_404() {
     let (_tmp, share) = setup();
-    let app = router(AppState::new(vec![share]));
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
     let uri = format!("/api/shares/{}/list", uuid::Uuid::new_v4());
-    let (status, _) = get(app, &uri, None).await;
+    let (status, _) = get(&app, &uri, Some("whatever"), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }

@@ -3,9 +3,11 @@
 
 # Portable app data (config, keys, logs) - never commit
 r3-data/
+r3-downloads/
 
 # Editor / OS clutter
 .vscode/*
 !.vscode/extensions.json
+!.vscode/tasks.json
 Thumbs.db
 .DS_Store

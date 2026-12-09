@@ -11,3 +11,4 @@ path = "src/main.rs"
 r3-core = { path = "../r3-core" }
 tokio = { version = "1", features = ["rt-multi-thread", "macros", "net"] }
 clap = { version = "4", features = ["derive"] }
+rpassword = "7"

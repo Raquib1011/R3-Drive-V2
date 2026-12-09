@@ -1,64 +1,153 @@
-use std::{collections::HashMap, path::PathBuf, sync::Arc, time::SystemTime};
+use std::{
+    collections::HashMap,
+    net::{IpAddr, SocketAddr},
+    path::PathBuf,
+    sync::Arc,
+    time::{Duration, Instant, SystemTime},
+};
 
 use axum::{
-    extract::{Path as AxPath, Query, Request, State},
-    http::StatusCode,
+    body::Body,
+    extract::{ConnectInfo, Path as AxPath, Query, Request, State},
+    http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::get,
+    routing::{get, post},
     Json, Router,
 };
+use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
 use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use crate::{
+    auth::{
+        b64, unb64, AuthError, AuthParams, AuthState, FinishRequest, FinishResponse, StartRequest,
+        StartResponse,
+    },
     safe_path::{self, PathError},
     share::{Share, ShareInfo},
+    tls::Fingerprint,
 };
 
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct AppState {
     shares: Arc<HashMap<Uuid, Share>>,
+    auth: Arc<AuthState>,
 }
 
 impl AppState {
-    pub fn new(shares: Vec<Share>) -> Self {
+    /// `fingerprint`: SHA-256 of the TLS certificate this server presents.
+    pub fn new(shares: Vec<Share>, fingerprint: Fingerprint) -> Self {
         Self {
             shares: Arc::new(shares.into_iter().map(|s| (s.id, s)).collect()),
+            auth: Arc::new(AuthState::new(fingerprint)),
         }
+    }
+
+    pub fn auth(&self) -> &AuthState {
+        &self.auth
+    }
+
+    fn share(&self, id: Uuid) -> Result<&Share, ApiError> {
+        self.shares.get(&id).ok_or(ApiError::NotFound)
     }
 }
 
 pub fn router(state: AppState) -> Router {
     Router::new()
         .route("/api/shares", get(list_shares))
+        .route("/api/shares/{id}/auth", get(auth_params))
+        .route("/api/shares/{id}/auth/start", post(auth_start))
+        .route("/api/shares/{id}/auth/finish", post(auth_finish))
+        .route("/api/shares/{id}/auth/logout", post(auth_logout))
         .route("/api/shares/{id}/list", get(list_dir))
         .route("/api/shares/{id}/file/{*path}", get(get_file))
         .with_state(state)
 }
 
-pub async fn serve(listener: tokio::net::TcpListener, state: AppState) -> std::io::Result<()> {
-    axum::serve(listener, router(state)).await
+/// Serves the API over TLS. Plain HTTP is never offered.
+pub async fn serve_tls(
+    listener: tokio::net::TcpListener,
+    state: AppState,
+    tls: Arc<rustls::ServerConfig>,
+) -> std::io::Result<()> {
+    let acceptor = tokio_rustls::TlsAcceptor::from(tls);
+    let app = router(state);
+    loop {
+        let (tcp, remote) = match listener.accept().await {
+            Ok(conn) => conn,
+            Err(_) => {
+                // e.g. out of file handles: back off instead of spinning.
+                tokio::time::sleep(Duration::from_millis(100)).await;
+                continue;
+            }
+        };
+        let acceptor = acceptor.clone();
+        let app = app.clone();
+        tokio::spawn(async move {
+            let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await
+            else {
+                return;
+            };
+            let svc = hyper::service::service_fn(move |mut req: hyper::Request<hyper::body::Incoming>| {
+                req.extensions_mut().insert(ConnectInfo(remote));
+                let app = app.clone();
+                async move { app.oneshot(req.map(Body::new)).await }
+            });
+            let _ = hyper::server::conn::http1::Builder::new()
+                .timer(TokioTimer::new())
+                .header_read_timeout(Duration::from_secs(20))
+                .serve_connection(TokioIo::new(stream), svc)
+                .await;
+        });
+    }
 }
 
 // ---------- errors ----------
 
-#[derive(Debug)]
+#[derive(Debug, PartialEq, Eq)]
 pub enum ApiError {
     NotFound,
     BadRequest,
+    Unauthorized,
+    WrongPassword { attempts_left: u32 },
+    Locked { retry_after_secs: u64 },
+    TooManyRequests,
     Internal,
+}
+
+/// JSON body of every error response.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct ErrorBody {
+    pub error: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub attempts_left: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub retry_after: Option<u64>,
 }
 
 impl IntoResponse for ApiError {
     fn into_response(self) -> Response {
-        let (code, msg) = match self {
-            ApiError::NotFound => (StatusCode::NOT_FOUND, "not found"),
-            ApiError::BadRequest => (StatusCode::BAD_REQUEST, "bad request"),
-            ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal error"),
+        let (code, error, attempts_left, retry_after) = match self {
+            ApiError::NotFound => (StatusCode::NOT_FOUND, "not_found", None, None),
+            ApiError::BadRequest => (StatusCode::BAD_REQUEST, "bad_request", None, None),
+            ApiError::Unauthorized => (StatusCode::UNAUTHORIZED, "unauthorized", None, None),
+            ApiError::WrongPassword { attempts_left } => {
+                (StatusCode::UNAUTHORIZED, "wrong_password", Some(attempts_left), None)
+            }
+            ApiError::Locked { retry_after_secs } => {
+                (StatusCode::TOO_MANY_REQUESTS, "locked", None, Some(retry_after_secs))
+            }
+            ApiError::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", None, None),
+            ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal", None, None),
         };
-        (code, Json(serde_json::json!({ "error": msg }))).into_response()
+        let body = ErrorBody { error: error.to_string(), attempts_left, retry_after };
+        let mut res = (code, Json(body)).into_response();
+        if let Some(secs) = retry_after {
+            res.headers_mut().insert(header::RETRY_AFTER, HeaderValue::from(secs));
+        }
+        res
     }
 }
 
@@ -70,6 +159,48 @@ impl From<PathError> for ApiError {
             // can't probe what exists outside the share.
             PathError::NotFound | PathError::OutsideRoot => ApiError::NotFound,
         }
+    }
+}
+
+impl From<AuthError> for ApiError {
+    fn from(e: AuthError) -> Self {
+        match e {
+            AuthError::Locked { retry_after } => {
+                ApiError::Locked { retry_after_secs: retry_after.as_secs_f64().ceil() as u64 }
+            }
+            AuthError::WrongPassword { attempts_left } => ApiError::WrongPassword { attempts_left },
+            AuthError::BadMessage => ApiError::BadRequest,
+            AuthError::UnknownHandshake => ApiError::Unauthorized,
+            AuthError::TooManyPending => ApiError::TooManyRequests,
+            AuthError::ServerNotAuthentic | AuthError::Kdf(_) => ApiError::Internal,
+        }
+    }
+}
+
+// ---------- auth helpers ----------
+
+fn client_ip(addr: SocketAddr) -> IpAddr {
+    addr.ip().to_canonical()
+}
+
+fn bearer(headers: &HeaderMap) -> Option<&str> {
+    headers.get(header::AUTHORIZATION)?.to_str().ok()?.strip_prefix("Bearer ")
+}
+
+/// Token from `Authorization: Bearer ...`, or `?token=` for media players
+/// that can't set headers.
+fn authorize(
+    st: &AppState,
+    share_id: Uuid,
+    addr: SocketAddr,
+    headers: &HeaderMap,
+    query_token: Option<&str>,
+) -> Result<(), ApiError> {
+    let token = bearer(headers).or(query_token).ok_or(ApiError::Unauthorized)?;
+    if st.auth.check_session(token, share_id, client_ip(addr), Instant::now()) {
+        Ok(())
+    } else {
+        Err(ApiError::Unauthorized)
     }
 }
 
@@ -85,13 +216,59 @@ async fn list_shares(State(st): State<AppState>) -> Json<Vec<ShareInfo>> {
     Json(out)
 }
 
+async fn auth_params(State(st): State<AppState>, AxPath(id): AxPath<Uuid>) -> Result<Json<AuthParams>, ApiError> {
+    let v = st.share(id)?.verifier();
+    Ok(Json(AuthParams { salt: b64(v.salt()), params: v.params() }))
+}
+
+async fn auth_start(
+    State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxPath(id): AxPath<Uuid>,
+    Json(req): Json<StartRequest>,
+) -> Result<Json<StartResponse>, ApiError> {
+    let share = st.share(id)?;
+    let msg_a = unb64(&req.msg).ok_or(ApiError::BadRequest)?;
+    let (handshake, msg_b) = st.auth.start(id, share.verifier(), client_ip(addr), &msg_a, Instant::now())?;
+    Ok(Json(StartResponse { handshake, msg: b64(&msg_b) }))
+}
+
+async fn auth_finish(
+    State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxPath(id): AxPath<Uuid>,
+    Json(req): Json<FinishRequest>,
+) -> Result<Json<FinishResponse>, ApiError> {
+    st.share(id)?;
+    let tag = unb64(&req.confirm).ok_or(ApiError::BadRequest)?;
+    let granted = st.auth.finish(id, client_ip(addr), &req.handshake, &tag, Instant::now())?;
+    Ok(Json(FinishResponse {
+        token: granted.token,
+        confirm: b64(&granted.server_tag),
+        expires_in: granted.expires_in.as_secs(),
+    }))
+}
+
+async fn auth_logout(State(st): State<AppState>, headers: HeaderMap) -> StatusCode {
+    if let Some(token) = bearer(&headers) {
+        st.auth.logout(token);
+    }
+    StatusCode::NO_CONTENT
+}
+
 #[derive(Deserialize)]
 struct ListQuery {
     #[serde(default)]
     path: String,
+    token: Option<String>,
 }
 
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Deserialize)]
+struct TokenQuery {
+    token: Option<String>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct Entry {
     pub name: String,
     pub is_dir: bool,
@@ -102,10 +279,13 @@ pub struct Entry {
 
 async fn list_dir(
     State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     AxPath(id): AxPath<Uuid>,
     Query(q): Query<ListQuery>,
+    headers: HeaderMap,
 ) -> Result<Json<Vec<Entry>>, ApiError> {
-    let share = st.shares.get(&id).ok_or(ApiError::NotFound)?.clone();
+    let share = st.share(id)?.clone();
+    authorize(&st, id, addr, &headers, q.token.as_deref())?;
     let entries = tokio::task::spawn_blocking(move || read_entries(&share, &q.path))
         .await
         .map_err(|_| ApiError::Internal)??;
@@ -151,10 +331,13 @@ fn read_entries(share: &Share, rel: &str) -> Result<Vec<Entry>, ApiError> {
 
 async fn get_file(
     State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
     AxPath((id, rel)): AxPath<(Uuid, String)>,
+    Query(q): Query<TokenQuery>,
     req: Request,
 ) -> Result<Response, ApiError> {
-    let share = st.shares.get(&id).ok_or(ApiError::NotFound)?.clone();
+    let share = st.share(id)?.clone();
+    authorize(&st, id, addr, req.headers(), q.token.as_deref())?;
     let path = tokio::task::spawn_blocking(move || -> Result<PathBuf, ApiError> {
         let p = safe_path::resolve(share.root(), &rel)?;
         if p.is_file() {

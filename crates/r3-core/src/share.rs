@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
+use crate::kdf::{KdfError, KdfParams, PasswordVerifier};
+
 #[derive(Debug, thiserror::Error)]
 pub enum ShareError {
     #[error("folder does not exist or cannot be opened: {0}")]
@@ -11,6 +13,8 @@ pub enum ShareError {
     NotADirectory,
     #[error("share name must be 1-64 characters")]
     BadName,
+    #[error(transparent)]
+    Password(#[from] KdfError),
 }
 
 /// A folder being shared. `root` is canonical (absolute, symlinks resolved),
@@ -20,10 +24,22 @@ pub struct Share {
     pub id: Uuid,
     pub name: String,
     root: PathBuf,
+    verifier: PasswordVerifier,
 }
 
 impl Share {
-    pub fn new(name: impl Into<String>, folder: impl AsRef<Path>) -> Result<Self, ShareError> {
+    /// The password is hashed with Argon2id immediately and then dropped;
+    /// only the hash is kept.
+    pub fn new(name: impl Into<String>, folder: impl AsRef<Path>, password: &str) -> Result<Self, ShareError> {
+        Self::with_params(name, folder, password, KdfParams::DEFAULT)
+    }
+
+    pub fn with_params(
+        name: impl Into<String>,
+        folder: impl AsRef<Path>,
+        password: &str,
+        params: KdfParams,
+    ) -> Result<Self, ShareError> {
         let name = name.into().trim().to_string();
         if name.is_empty() || name.chars().count() > 64 {
             return Err(ShareError::BadName);
@@ -32,16 +48,21 @@ impl Share {
         if !root.is_dir() {
             return Err(ShareError::NotADirectory);
         }
-        Ok(Self { id: Uuid::new_v4(), name, root })
+        let verifier = PasswordVerifier::new(password, params)?;
+        Ok(Self { id: Uuid::new_v4(), name, root, verifier })
     }
 
     pub fn root(&self) -> &Path {
         &self.root
     }
+
+    pub fn verifier(&self) -> &PasswordVerifier {
+        &self.verifier
+    }
 }
 
 /// What clients are allowed to see about a share. Never includes the real path.
-#[derive(Debug, Serialize, Deserialize)]
+#[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct ShareInfo {
     pub id: Uuid,
     pub name: String,

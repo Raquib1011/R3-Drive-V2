@@ -5,7 +5,7 @@ edition.workspace = true
 
 [dependencies]
 axum = "0.8"
-tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "net"] }
+tokio = { version = "1", features = ["rt-multi-thread", "macros", "fs", "net", "time"] }
 tower = { version = "0.5", features = ["util"] }
 tower-http = { version = "0.6", features = ["fs"] }
 serde = { version = "1", features = ["derive"] }
@@ -13,6 +13,21 @@ serde_json = "1"
 thiserror = "2"
 uuid = { version = "1", features = ["v4", "serde"] }
 
+# Step 2: TLS + password auth. `ring` is used everywhere instead of aws-lc-rs,
+# which would need CMake/NASM on the GNU toolchain.
+rustls = { version = "0.23", default-features = false, features = ["ring", "std", "tls12"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["ring", "tls12"] }
+rcgen = { version = "0.13", default-features = false, features = ["crypto", "ring"] }
+hyper = { version = "1", features = ["http1", "server", "client"] }
+hyper-util = { version = "0.1", features = ["tokio"] }
+http-body-util = "0.1"
+spake2 = "0.4"
+argon2 = "0.5"
+hmac = "0.12"
+sha2 = "0.10"
+base64 = "0.22"
+getrandom = "0.3"
+percent-encoding = "2"
+
 [dev-dependencies]
 tempfile = "3"
-http-body-util = "0.1"
