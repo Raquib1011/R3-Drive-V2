@@ -91,6 +91,11 @@ target-dir = "$targetFwd"
 [env]
 TEMP = { value = "$tmpFwd", force = true }
 TMP  = { value = "$tmpFwd", force = true }
+
+# The Rust UI is compiled to WebAssembly; crates using getrandom 0.3 need to
+# be told how to get random numbers there.
+[target.wasm32-unknown-unknown]
+rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
 "@ -replace "`r`n", "`n" | ForEach-Object {
     # Windows PowerShell 5's "-Encoding UTF8" adds a BOM; write plain UTF-8 instead.
     [IO.File]::WriteAllText((Join-Path $CargoHome "config.toml"), $_, (New-Object Text.UTF8Encoding $false))
@@ -114,4 +119,13 @@ Write-Host ""
 & "$MingwDir\bin\gcc.exe" --version | Select-Object -First 1
 & "$CargoHome\bin\rustup.exe" show active-toolchain
 Write-Host ""
+# ---------- 8. Tools for the Rust UI (WebAssembly target, trunk, wasm-bindgen-cli) ----------
+Write-Host "Installing the tools that build the Rust UI (this compiles trunk, ~15 minutes)..." -ForegroundColor Cyan
+& (Join-Path $PSScriptRoot "setup-ui-tools.ps1")
+if ($LASTEXITCODE -ne 0) {
+    Write-Host "UI tools failed to install. See logs\tools.log" -ForegroundColor Red
+} else {
+    Write-Host "UI tools installed." -ForegroundColor Green
+}
+
 Write-Host "Done. Close and reopen VS Code / terminals so they pick up the new PATH." -ForegroundColor Green

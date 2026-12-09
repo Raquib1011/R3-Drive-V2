@@ -9,6 +9,7 @@ r3-downloads/
 # Release copies and Tauri-generated schemas
 /dist/
 crates/r3-desktop/gen/
+crates/r3-ui/dist/
 
 # Editor / OS clutter
 .vscode/*

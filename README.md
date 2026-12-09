@@ -15,9 +15,11 @@ Share a folder from your PC to other PCs on the same local network. No internet,
 crates/
   r3-core/   library: shares, safe paths, TLS, auth, HTTPS server and client (reused by the GUI and Android)
   r3-cli/    the `r3` command-line app
-  r3-desktop/  the R3-Drive desktop app (Tauri 2; UI in ui/, no Node.js needed)
+  r3-desktop/  the R3-Drive desktop app (Tauri 2 window + Rust commands)
+  r3-ui/       the interface, written in Rust (Leptos) and compiled to WebAssembly; styling in style.css
 scripts/
-  setup-toolchain.ps1   one-time Rust + MinGW setup on H: (nothing on C:)
+  setup-toolchain.ps1   one-time setup on H: (nothing on C:): Rust, MinGW and the UI build tools
+  setup-ui-tools.cmd    only the UI build tools (if the Rust toolchain is already set up)
   check.cmd             run all tests, log in logs\check.log
   build-desktop.cmd     build the desktop app (debug) and start it
   package.cmd           release build into dist\R3-Drive\ (portable folder)
@@ -35,14 +37,14 @@ This puts rustup, cargo, MinGW, build output (`H:\dev\target`) and all build tem
 
 ## Desktop app
 
-Double-click `scripts\build-desktop.cmd` (or run `cargo run -p r3-desktop`).
+Double-click `scripts\build-desktop.cmd`. It builds the Rust UI with `trunk build --release` (in `crates\r3-ui`), then the app, and starts it. The window is frosted glass with its own title bar: blur-behind on Windows 10, Mica on Windows 11 (both drag smoothly). No JavaScript is written by hand: the UI is Rust, and the only JS is the small loader Trunk generates and Tauri's own bridge.
 
 - **Share tab:** add folders, give each a name and password, press *Start sharing*. It shows this PC's address, the certificate fingerprint and a QR code (address + fingerprint only).
 - **Connect tab:** nearby servers appear automatically (or type an address). The first time, compare the fingerprint with the sharing PC's screen, then trust it. Pick a share, enter its password, browse, download (resumable) or press *Play* to stream video/audio in the app.
 
 Streaming goes through a small proxy on `127.0.0.1` with a random secret in the URL, so the in-app player (or VLC via *Copy stream link*) can seek while the real connection stays pinned and authenticated. WebView2's profile is kept in `r3-data\webview\`, not AppData.
 
-For a portable copy, run `scripts\package.cmd`: it builds release versions of `R3-Drive.exe` and `r3.exe` into `dist\R3-Drive\`, together with `WebView2Loader.dll`, which the app needs beside it. Copy that folder anywhere (a USB stick works). On a PC that will share folders, double-click `Allow-LAN-Access.cmd` once: it opens only R3-Drive's ports (7878, 7879), only to devices on your local network, only on Private networks. Internet and other apps are unaffected; `Remove-LAN-Access.cmd` undoes it. It needs Microsoft's WebView2 runtime, which Windows 10/11 already include.
+For a portable copy, run `scripts\package.cmd`. It also makes `dist\R3-Drive.zip`, ready to send: it contains only the app files, never `r3-data` or `r3-downloads`. The build: it builds release versions of `R3-Drive.exe` and `r3.exe` into `dist\R3-Drive\`, together with `WebView2Loader.dll`, which the app needs beside it. Copy that folder anywhere (a USB stick works). On a PC that will share folders, double-click `Allow-LAN-Access.cmd` once: it opens only R3-Drive's ports (7878, 7879), only to devices on your local network, only on Private networks. Internet and other apps are unaffected; `Remove-LAN-Access.cmd` undoes it. It needs Microsoft's WebView2 runtime, which Windows 10/11 already include.
 
 ## Command line
 

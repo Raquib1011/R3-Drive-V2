@@ -6,6 +6,18 @@ cd /d "%~dp0.."
 if not exist logs mkdir logs
 set "LOG=logs\package.log"
 echo === r3 package started %DATE% %TIME% > "%LOG%"
+rem Build the Rust UI (crates\r3-ui) to WebAssembly first; the app embeds it.
+set "TRUNK_SKIP_VERSION_CHECK=true"
+pushd crates\r3-ui
+trunk build --release >> "..\..\%LOG%" 2>&1
+set "RC=%ERRORLEVEL%"
+popd
+if not "%RC%"=="0" (
+  echo === UI BUILD FAILED >> "%LOG%"
+  type "%LOG%"
+  pause
+  exit /b %RC%
+)
 cargo build --release -p r3-desktop -p r3-cli --color never >> "%LOG%" 2>&1
 set "RC=%ERRORLEVEL%"
 echo === EXIT %RC% >> "%LOG%"
@@ -27,5 +39,9 @@ copy /y "scripts\Remove-LAN-Access.cmd" "dist\R3-Drive\" >> "%LOG%"
 copy /y "scripts\firewall.ps1" "dist\R3-Drive\" >> "%LOG%"
 copy /y "scripts\README-friends.txt" "dist\R3-Drive\README.txt" >> "%LOG%"
 echo === COPIED >> "%LOG%"
-explorer "dist\R3-Drive"
+rem Ready-to-send zip with only the app files: never r3-data (your private key)
+rem or r3-downloads, even if you have run the app from dist\R3-Drive.
+powershell -NoProfile -Command "$f = 'R3-Drive.exe','WebView2Loader.dll','r3.exe','README.txt','Allow-LAN-Access.cmd','Remove-LAN-Access.cmd','firewall.ps1' | ForEach-Object { Join-Path 'dist\R3-Drive' $_ }; Compress-Archive -Path $f -DestinationPath 'dist\R3-Drive.zip' -Force" >> "%LOG%" 2>&1
+echo === ZIPPED dist\R3-Drive.zip >> "%LOG%"
+explorer "dist"
 exit /b 0

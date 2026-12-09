@@ -1,0 +1,4 @@
+# Builds the Rust UI into dist/, which the desktop app embeds.
+[build]
+target = "index.html"
+dist = "dist"

@@ -5,6 +5,18 @@ cd /d "%~dp0.."
 if not exist logs mkdir logs
 set "LOG=logs\desktop.log"
 echo === r3 desktop build started %DATE% %TIME% > "%LOG%"
+rem Build the Rust UI (crates\r3-ui) to WebAssembly first; the app embeds it.
+set "TRUNK_SKIP_VERSION_CHECK=true"
+pushd crates\r3-ui
+trunk build --release >> "..\..\%LOG%" 2>&1
+set "RC=%ERRORLEVEL%"
+popd
+if not "%RC%"=="0" (
+  echo === UI BUILD FAILED >> "%LOG%"
+  type "%LOG%"
+  pause
+  exit /b %RC%
+)
 cargo build -p r3-desktop --color never >> "%LOG%" 2>&1
 set "RC=%ERRORLEVEL%"
 echo === EXIT %RC% >> "%LOG%"
