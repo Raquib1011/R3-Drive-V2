@@ -7,7 +7,7 @@ Share a folder from your PC to other PCs on the same local network. No internet,
 - **Step 1 (done):** folder listing, file serving with HTTP Range (seeking, resumable downloads), path-traversal protection.
 - **Step 2 (done):** TLS with a self-signed certificate made on first run, SPAKE2 password login over Argon2id hashes, session tokens, wrong-password lockout, LAN binding, and a CLI client (`trust`, `shares`, `ls`, `get`).
 - **Step 3 (done):** desktop app (Tauri 2) with LAN discovery, QR code, file browser, resumable downloads and in-app streaming, plus a portable release folder.
-- **Next:** Android (Tauri 2 mobile).
+- **Step 4 (done):** Android app (Tauri 2 mobile): connect to a PC's shares, browse, download and stream. The phone doesn't share folders itself.
 
 ## Layout
 
@@ -15,7 +15,7 @@ Share a folder from your PC to other PCs on the same local network. No internet,
 crates/
   r3-core/   library: shares, safe paths, TLS, auth, HTTPS server and client (reused by the GUI and Android)
   r3-cli/    the `r3` command-line app
-  r3-desktop/  the R3-Drive desktop app (Tauri 2 window + Rust commands)
+  r3-desktop/  the R3-Drive app (Tauri 2 window + Rust commands); gen/android is the Android project
   r3-ui/       the interface, written in Rust (Leptos) and compiled to WebAssembly; styling in style.css
 scripts/
   setup-toolchain.ps1   one-time setup on H: (nothing on C:): Rust, MinGW and the UI build tools
@@ -23,6 +23,9 @@ scripts/
   check.cmd             run all tests, log in logs\check.log
   build-desktop.cmd     build the desktop app (debug) and start it
   package.cmd           release build into dist\R3-Drive\ (portable folder)
+  setup-android.cmd     one-time Android tools setup on H:\dev (JDK, SDK, NDK, Rust targets, tauri-cli)
+  make-android-key.cmd  one-time: the Android signing key, in H:\dev\android\keys
+  build-android.cmd     signed release APK into dist\R3-Drive.apk (-Debug for a debug build)
 ```
 
 ## Toolchain (Windows, nothing on C:)
@@ -45,6 +48,32 @@ Double-click `scripts\build-desktop.cmd`. It builds the Rust UI with `trunk buil
 Streaming goes through a small proxy on `127.0.0.1` with a random secret in the URL, so the in-app player (or VLC via *Copy stream link*) can seek while the real connection stays pinned and authenticated. WebView2's profile is kept in `r3-data\webview\`, not AppData.
 
 For a portable copy, run `scripts\package.cmd`. It also makes `dist\R3-Drive.zip`, ready to send: it contains only the app files, never `r3-data` or `r3-downloads`. The build: it builds release versions of `R3-Drive.exe` and `r3.exe` into `dist\R3-Drive\`, together with `WebView2Loader.dll`, which the app needs beside it. Copy that folder anywhere (a USB stick works). On a PC that will share folders, double-click `Allow-LAN-Access.cmd` once: it opens only R3-Drive's ports (7878, 7879), only to devices on your local network, only on Private networks. Internet and other apps are unaffected; `Remove-LAN-Access.cmd` undoes it. It needs Microsoft's WebView2 runtime, which Windows 10/11 already include.
+
+## Android app
+
+The phone app connects to PCs that share folders: it finds them on the Wi-Fi (or you type the address), logs in with the share's password, browses, downloads and streams. It doesn't share folders itself.
+
+**Building (on the PC, once per new version):**
+
+1. One time: `scripts\setup-android.cmd` installs the Android tools into `H:\dev` (nothing on C:).
+2. One time: `scripts\make-android-key.cmd` makes the signing key in `H:\dev\android\keys`. Android only installs an update over an older version when both are signed with the same key, so back that folder up and keep it private (it never goes in the repo). If it's lost, friends have to uninstall the app once before installing a newer one.
+3. `scripts\build-android.cmd` builds `dist\R3-Drive.apk` (64-bit ARM, which covers almost every phone from the last ten years). Log: `logs\android.log`. For a newer version, raise `version` in `crates\r3-desktop\tauri.conf.json` first, so phones see it as an update.
+
+**Installing on a phone:**
+
+1. Copy `dist\R3-Drive.apk` to the phone: over USB (into *Download*), or any way you like to send a file.
+2. On the phone, open the file (Files app → Downloads → `R3-Drive.apk`).
+3. Android asks to allow installing apps from that source (your Files app or browser). Allow it, go back, and tap *Install*. Play Protect may say it doesn't know the app, because it isn't from the Play Store: tap *More details* → *Install anyway*.
+
+With USB debugging on, `adb install -r dist\R3-Drive.apk` does the same from the PC (`-r` keeps the app's data when updating).
+
+**Using it:**
+
+1. On the PC: start R3-Drive, add a folder with a password on the *Share* tab, and press *Start sharing*. That PC needs `Allow-LAN-Access.cmd` run once (see above).
+2. Connect the phone to the same Wi-Fi and open R3-Drive. The PC appears in the list after a few seconds. If it doesn't, type the address shown on the PC (like `192.168.0.181`).
+3. The first time, compare the fingerprint grid on the phone with the one on the PC's screen. If every tile matches, tap *It matches, trust it*.
+4. Pick the share, enter its password (told in person) and tap *Open*. Tap a folder to open it, *Download* to save a file, or *Play* to stream a video.
+5. Downloads go to `Download/R3-Drive` on the phone (on Android 10 and older, to the app's own storage; the app shows where). *‹ All PCs* goes back to the list.
 
 ## Command line
 

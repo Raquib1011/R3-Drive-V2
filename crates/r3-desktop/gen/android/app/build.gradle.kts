@@ -14,8 +14,28 @@ val tauriProperties = Properties().apply {
     }
 }
 
+// R3-Drive: release signing key. The key and its password stay outside the
+// repo; scripts\build-android.ps1 points R3_ANDROID_KEYSTORE at the
+// keystore.properties file that scripts\make-android-key.ps1 wrote.
+val keystoreProperties = Properties().apply {
+    val path = System.getenv("R3_ANDROID_KEYSTORE")
+    if (!path.isNullOrBlank() && file(path).exists()) {
+        file(path).inputStream().use { load(it) }
+    }
+}
+
 android {
     compileSdk = 37
+    signingConfigs {
+        if (keystoreProperties.containsKey("storeFile")) {
+            create("release") {
+                storeFile = file(keystoreProperties.getProperty("storeFile"))
+                storePassword = keystoreProperties.getProperty("storePassword")
+                keyAlias = keystoreProperties.getProperty("keyAlias")
+                keyPassword = keystoreProperties.getProperty("keyPassword")
+            }
+        }
+    }
     namespace = "com.raquib.r3drive"
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
@@ -39,6 +59,7 @@ android {
             }
         }
         getByName("release") {
+            signingConfig = signingConfigs.findByName("release")
             optimization {
                enable = true
             }

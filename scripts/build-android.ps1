@@ -6,13 +6,19 @@
   1. Builds the Rust UI (crates\r3-ui) with Trunk.
   2. Builds the APK with `cargo tauri android build` for 64-bit ARM phones
      (almost every phone from the last ten years).
-  3. Copies it to dist\R3-Drive-debug.apk.
+  3. Copies it to dist\R3-Drive.apk: the file to put on phones.
+
+  The release build is signed with the key from scripts\make-android-key.cmd
+  (kept in H:\dev\android\keys, outside the repo). -Debug makes a larger,
+  unoptimized dist\R3-Drive-debug.apk instead, signed with Android's
+  debug key.
 
   Needs the tools from scripts\setup-android.cmd. Log: logs\android.log
-  Run: scripts\build-android.cmd
+  Run: scripts\build-android.cmd   (or: scripts\build-android.cmd -Debug)
 #>
 param(
-    [string]$DevRoot = "H:\dev"
+    [string]$DevRoot = "H:\dev",
+    [switch]$Debug
 )
 
 # Continue: cargo/gradle write progress to stderr, which Windows PowerShell 5
@@ -56,17 +62,31 @@ $env:TMP  = $env:TEMP
 $env:Path = "$env:JAVA_HOME\bin;$env:ANDROID_HOME\platform-tools;$env:Path"
 $env:TRUNK_SKIP_VERSION_CHECK = "true"
 
+# Release signing key (read by gen\android\app\build.gradle.kts).
+$env:R3_ANDROID_KEYSTORE = Join-Path $DevRoot "android\keys\keystore.properties"
+if (-not $Debug -and -not (Test-Path $env:R3_ANDROID_KEYSTORE)) {
+    Write-Log "=== FAILED: no signing key yet. Run scripts\make-android-key.cmd once, then build again."
+    exit 1
+}
+
 Set-Location (Join-Path $root "crates\r3-ui")
 Invoke-Step "UI (trunk build --release)" { trunk build --release }
 
 Set-Location (Join-Path $root "crates\r3-desktop")
-Invoke-Step "APK (cargo tauri android build)" { cargo tauri android build --debug --apk --target aarch64 --ci }
+if ($Debug) {
+    Invoke-Step "APK, debug (cargo tauri android build)" { cargo tauri android build --debug --apk --target aarch64 --ci }
+    $kind = "debug"; $name = "R3-Drive-debug.apk"
+} else {
+    Invoke-Step "APK, release (cargo tauri android build)" { cargo tauri android build --apk --target aarch64 --ci }
+    $kind = "release"; $name = "R3-Drive.apk"
+}
 
 $apk = Get-ChildItem (Join-Path $root "crates\r3-desktop\gen\android\app\build\outputs\apk") -Recurse -Filter *.apk |
+    Where-Object { $_.Directory.Name -eq $kind -and $_.Name -notlike "*unsigned*" } |
     Sort-Object LastWriteTime -Descending | Select-Object -First 1
 if (-not $apk) { Write-Log "=== FAILED: no APK found"; exit 1 }
 $distDir = Join-Path $root "dist"
 New-Item -ItemType Directory -Force -Path $distDir | Out-Null
-$out = Join-Path $distDir "R3-Drive-debug.apk"
+$out = Join-Path $distDir $name
 Copy-Item $apk.FullName $out -Force
 Write-Log ("=== DONE: {0} ({1:N1} MB)" -f $out, ((Get-Item $out).Length / 1MB))
