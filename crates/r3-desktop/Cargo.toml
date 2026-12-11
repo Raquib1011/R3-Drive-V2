@@ -4,6 +4,12 @@ version.workspace = true
 edition.workspace = true
 description = "R3-Drive desktop app"
 
+# The app is a library so Android can load it; main.rs is the Windows exe.
+# "_lib" keeps the library's file name apart from the exe's on Windows.
+[lib]
+name = "r3_desktop_lib"
+crate-type = ["staticlib", "cdylib", "rlib"]
+
 [[bin]]
 name = "R3-Drive"
 path = "src/main.rs"
@@ -21,4 +27,7 @@ serde_json = "1"
 base64 = "0.22"
 getrandom = "0.3"
 qrcode = { version = "0.14", default-features = false, features = ["svg"] }
+
+# Native folder picker: Windows only (Android has no such dialog).
+[target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 rfd = "0.15"

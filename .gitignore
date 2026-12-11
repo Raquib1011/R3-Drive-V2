@@ -8,7 +8,9 @@ r3-downloads/
 
 # Release copies and Tauri-generated schemas
 /dist/
-crates/r3-desktop/gen/
+# gen/android is the Android project (kept: it has R3-Drive's own changes);
+# its build output is ignored by gen/android/.gitignore.
+crates/r3-desktop/gen/schemas/
 crates/r3-ui/dist/
 
 # Personal working notes (machine details, local paths) - kept out of the repo

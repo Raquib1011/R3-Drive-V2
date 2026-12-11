@@ -337,6 +337,82 @@ video { width: 100%; max-height: 68vh; background: #000; border-radius: 12px; ma
   .file .when { display: none; }
 }
 
+/* ---------- phone (Android app: <div class="app mobile">) ----------
+   Connect only, one pane at a time, everything tappable without hover,
+   44px+ touch targets. Android keeps the app clear of the status bar,
+   navigation bar and keyboard (MainActivity.kt). */
+.mobile-only { display: none; }
+.mobile .mobile-only { display: block; }
+.mobile .mobile-only.text-btn { display: inline-flex; }
+
+.mobile-bar {
+  flex: none; display: flex; align-items: center; gap: 10px;
+  height: 52px; padding: 0 16px;
+  background: var(--rail); border-bottom: 1px solid var(--line-soft);
+  font: 600 16px var(--display); color: var(--ink);
+}
+.mobile-bar .logo { width: 26px; height: 26px; font-size: 12px; }
+
+.mobile { font-size: 15px; }
+.mobile main { padding: 12px 12px 20px; }
+.mobile .page-head { margin: 2px 0 12px; }
+.mobile h1 { font-size: 22px; }
+.mobile .pane { padding: 14px; border-radius: 14px; }
+
+.mobile .btn { min-height: 44px; padding: 10px 16px; font-size: 14.5px; }
+.mobile .btn.small { min-height: 40px; padding: 8px 14px; }
+.mobile .icon-btn { width: 44px; height: 44px; }
+.mobile .text-btn { min-height: 44px; padding: 8px 6px; font-size: 14.5px; }
+.mobile input { min-height: 46px; font-size: 16px; } /* 16px stops the page zooming on focus */
+.mobile .item { padding: 14px; }
+
+/* one pane at a time: the PC list, then the chosen PC's folders */
+.mobile .connect-grid { grid-template-columns: 1fr; gap: 12px; }
+.mobile .connect-grid.has-server .side { display: none; }
+.mobile .connect-grid:not(.has-server) .browser { display: none; }
+.mobile .browser { min-height: 0; }
+.mobile .back { margin: -6px 0 4px -6px; }
+.mobile .browser > .error:empty { display: none; }
+.mobile .manual { flex-wrap: wrap; }
+.mobile .manual input { flex: 1 1 200px; font-size: 16px; }
+
+/* files: name and size on one line, the buttons always visible below */
+.mobile .browse-head { flex-wrap: wrap; }
+.mobile .crumbs { font-size: 16px; }
+.mobile .file {
+  grid-template-columns: 28px minmax(0, 1fr) auto;
+  grid-template-areas: "ico name size" ". acts acts";
+  gap: 4px 10px; padding: 10px 6px; min-height: 52px;
+  border-bottom: 1px solid var(--line-soft); border-radius: 0;
+}
+.mobile .file:hover { background: transparent; }
+.mobile .file:active { background: var(--surface-2); }
+.mobile .file .ico { grid-area: ico; }
+.mobile .file .name { grid-area: name; white-space: normal; overflow-wrap: anywhere; }
+.mobile .file .size { grid-area: size; }
+.mobile .file .when { display: none; }
+.mobile .file .acts {
+  grid-area: acts; position: static; transform: none; opacity: 1; pointer-events: auto;
+  background: transparent; border: 0; padding: 4px 0 0; flex-wrap: wrap;
+}
+.mobile .file .acts .btn { padding: 8px 18px; font-size: 14px; }
+
+.mobile .downloads { margin-top: 12px; }
+.mobile .dl { grid-template-columns: minmax(0, 1fr) auto; grid-template-areas: "name state" "bar bar"; gap: 6px 10px; }
+.mobile .dl .name { grid-area: name; }
+.mobile .dl .bar { grid-area: bar; }
+.mobile .dl .state { grid-area: state; }
+.mobile .downloads .hint { overflow-wrap: anywhere; }
+
+.mobile .overlay { padding: 12px; align-items: end; }
+.mobile .dialog { width: 100%; max-height: calc(100vh - 24px); border-radius: 18px; padding: 18px; }
+.mobile .dialog.wide { width: 100%; }
+.mobile .dlg-actions { flex-wrap: wrap; }
+.mobile .dlg-actions .btn { flex: 1 1 auto; }
+.mobile .fp-grid { gap: 4px; font-size: 13px; }
+.mobile .fp-grid span { height: 34px; }
+.mobile video { max-height: 50vh; }
+
 ::-webkit-scrollbar { width: 10px; height: 10px; }
 ::-webkit-scrollbar-thumb { background: var(--surface-3); border-radius: 99px; border: 3px solid transparent; background-clip: content-box; }
 ::-webkit-scrollbar-track { background: transparent; }

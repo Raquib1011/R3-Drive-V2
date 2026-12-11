@@ -275,7 +275,9 @@ pub fn ConnectPage(tab: RwSignal<Tab>) -> impl IntoView {
             <p>"Open folders shared by other PCs on this Wi-Fi."</p>
         </header>
 
-        <div class="connect-grid">
+        // On a phone only one pane shows at a time: the PC list, or the
+        // chosen PC's folders (style.css: .mobile .connect-grid).
+        <div class="connect-grid" class:has-server=move || ctx.mode.get() != Mode::Empty>
             <aside class="pane side">
                 <div class="side-head">
                     <h2>"Nearby"</h2>
@@ -323,6 +325,8 @@ pub fn ConnectPage(tab: RwSignal<Tab>) -> impl IntoView {
             </aside>
 
             <div class="pane browser">
+                // The PC list (with its error line) is hidden on a phone here.
+                <p class="error mobile-only" role="alert">{move || ctx.error.get()}</p>
                 {move || match ctx.mode.get() {
                     Mode::Empty => view! {
                         <Empty icon=icons::PC text="Choose a PC from the list to see what it shares." />
@@ -343,6 +347,10 @@ pub fn ConnectPage(tab: RwSignal<Tab>) -> impl IntoView {
 #[component]
 fn ShareList(ctx: Ctx) -> impl IntoView {
     view! {
+        <button class="text-btn back mobile-only" on:click=move |_| spawn_local(async move {
+            ctx.leave().await;
+            ctx.mode.set(Mode::Empty);
+        })>"‹ All PCs"</button>
         <h2 class="server-title">{move || format!("Shared by {}", ctx.addr.get())}</h2>
         <div class="list">
             {move || {
@@ -428,14 +436,17 @@ fn Browser(ctx: Ctx) -> impl IntoView {
                                 <button class="btn small" on:click=move |_| ctx.play(p1.clone(), n1.clone())>"Play"</button>
                             })}
                             <button class="btn small" on:click=move |_| ctx.download(p2.clone(), n2.clone(), None)>"Download"</button>
-                            <button class="btn small" on:click=move |_| {
-                                let (p, n) = (p3.clone(), n3.clone());
-                                spawn_local(async move {
-                                    if let Ok(Some(f)) = call::<Option<String>>("pick_folder", TitleArgs { title: "Save to folder".into() }).await {
-                                        ctx.download(p, n, Some(f));
-                                    }
-                                });
-                            }>"Save to…"</button>
+                            // No folder picker on the phone: downloads go to Download/R3-Drive.
+                            {(!crate::is_mobile()).then(|| view! {
+                                <button class="btn small" on:click=move |_| {
+                                    let (p, n) = (p3.clone(), n3.clone());
+                                    spawn_local(async move {
+                                        if let Ok(Some(f)) = call::<Option<String>>("pick_folder", TitleArgs { title: "Save to folder".into() }).await {
+                                            ctx.download(p, n, Some(f));
+                                        }
+                                    });
+                                }>"Save to…"</button>
+                            })}
                         </span>
                     </div>
                 }.into_any()
@@ -467,12 +478,24 @@ fn Downloads(ctx: Ctx) -> impl IntoView {
             }
         });
     };
+    // The phone can't open a folder window; say where the files are instead.
+    let folder = RwSignal::new(String::new());
+    if crate::is_mobile() {
+        spawn_local(async move {
+            if let Ok(path) = call::<String>("downloads_folder", NoArgs {}).await {
+                folder.set(path);
+            }
+        });
+    }
     view! {
         <div class="pane downloads">
             <div class="side-head">
                 <h2>"Downloads"</h2>
-                <button class="text-btn" on:click=open>"Open folder"</button>
+                {(!crate::is_mobile()).then(|| view! { <button class="text-btn" on:click=open>"Open folder"</button> })}
             </div>
+            <Show when=move || !folder.with(|f| f.is_empty())>
+                <p class="hint">"Saved in "<span class="mono">{move || folder.get()}</span></p>
+            </Show>
             <div class="dl-list">
                 <Show when=move || ctx.downloads.with(|d| d.is_empty())>
                     <p class="muted">"Files you download appear here."</p>
@@ -603,7 +626,11 @@ fn Player(ctx: Ctx) -> impl IntoView {
                     <p class="muted small">
                         "Won't play? Some formats like MKV need VLC. "
                         <button class="text-btn" on:click=copy>{move || copy_label.get()}</button>
-                        " and open it in VLC with Media › Open Network Stream."
+                        {if crate::is_mobile() {
+                            " and open it in VLC with More › New stream, or download the file and play it from the Files app."
+                        } else {
+                            " and open it in VLC with Media › Open Network Stream."
+                        }}
                     </p>
                 </div>
             </div>

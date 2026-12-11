@@ -1,0 +1,7 @@
+<resources xmlns:tools="http://schemas.android.com/tools">
+    <!-- Same as values/themes.xml: the app is always dark. -->
+    <style name="Theme.r3_desktop" parent="Theme.Material3.Dark.NoActionBar">
+        <item name="android:windowBackground">@color/r3_bg</item>
+        <item name="android:colorBackground">@color/r3_bg</item>
+    </style>
+</resources>
