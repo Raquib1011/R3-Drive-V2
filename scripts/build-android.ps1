@@ -9,17 +9,24 @@
   3. Copies it to dist\R3-Drive.apk: the file to put on phones.
 
   The release build is signed with the key from scripts\make-android-key.cmd
-  (kept in H:\dev\android\keys, outside the repo). -Debug makes a larger,
+  (kept in <DevRoot>\android\keys, outside the repo). -Debug makes a larger,
   unoptimized dist\R3-Drive-debug.apk instead, signed with Android's
   debug key.
+
+  <DevRoot> is the tools folder: -DevRoot if given, else the R3_DEV_ROOT user
+  variable (saved by the setup scripts), else a "dev" folder on the drive
+  this repo is on.
 
   Needs the tools from scripts\setup-android.cmd. Log: logs\android.log
   Run: scripts\build-android.cmd   (or: scripts\build-android.cmd -Debug)
 #>
 param(
-    [string]$DevRoot = "H:\dev",
+    [string]$DevRoot = "",
     [switch]$Debug
 )
+
+if (-not $DevRoot) { $DevRoot = [Environment]::GetEnvironmentVariable("R3_DEV_ROOT", "User") }
+if (-not $DevRoot) { $DevRoot = Join-Path (Split-Path -Qualifier $PSScriptRoot) "dev" }
 
 # Continue: cargo/gradle write progress to stderr, which Windows PowerShell 5
 # would otherwise treat as a fatal error when redirected.

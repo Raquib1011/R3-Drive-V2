@@ -9,13 +9,20 @@
   - Sets RUSTUP_HOME / CARGO_HOME and PATH for your user account
   - Writes <DevRoot>\cargo\config.toml so the linker and all temp files stay on <DevRoot>'s drive
 
+  <DevRoot> is the tools folder: -DevRoot if given, else the R3_DEV_ROOT user
+  variable (this script saves it), else a "dev" folder on the drive this repo
+  is on (repo on E: -> E:\dev). Not on C:, to keep the system drive clean.
+
   Run from a normal (non-admin) PowerShell:
     powershell -ExecutionPolicy Bypass -File .\scripts\setup-toolchain.ps1 -RemoveOldC
 #>
 param(
-    [string]$DevRoot = "H:\dev",
+    [string]$DevRoot = "",
     [switch]$RemoveOldC
 )
+
+if (-not $DevRoot) { $DevRoot = [Environment]::GetEnvironmentVariable("R3_DEV_ROOT", "User") }
+if (-not $DevRoot) { $DevRoot = Join-Path (Split-Path -Qualifier $PSScriptRoot) "dev" }
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # makes Invoke-WebRequest much faster
@@ -28,7 +35,7 @@ $CargoHome  = Join-Path $DevRoot "cargo"
 $TmpDir     = Join-Path $DevRoot "tmp"
 $MingwDir   = Join-Path $DevRoot "mingw64"
 
-if ($DevRoot -match '^[Cc]:') { throw "DevRoot must not be on C:" }
+if ($DevRoot -match '^[Cc]:') { throw "The tools folder must not be on C:. Pick another drive, e.g. -DevRoot D:\dev" }
 
 # ---------- 1. Remove the old C: install (must happen before env vars change) ----------
 $oldRustup = Join-Path $env:USERPROFILE ".rustup"
@@ -104,6 +111,7 @@ rustflags = ['--cfg', 'getrandom_backend="wasm_js"']
 # ---------- 6. Persist user environment ----------
 [Environment]::SetEnvironmentVariable("RUSTUP_HOME", $RustupHome, "User")
 [Environment]::SetEnvironmentVariable("CARGO_HOME",  $CargoHome,  "User")
+[Environment]::SetEnvironmentVariable("R3_DEV_ROOT", $DevRoot,    "User")
 $userPath = [Environment]::GetEnvironmentVariable("Path", "User")
 $parts = @()
 if ($userPath) {

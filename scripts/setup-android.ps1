@@ -1,6 +1,7 @@
 <#
 .SYNOPSIS
-  One-time: the tools that build the Android app, all on H:\dev (nothing on C:).
+  One-time: the tools that build the Android app, all in the tools folder
+  (<DevRoot>, nothing on C:).
 
 .DESCRIPTION
   - JDK 21 (Eclipse Temurin)        -> <DevRoot>\jdk\<release>
@@ -14,12 +15,19 @@
   - User environment: JAVA_HOME, ANDROID_HOME, NDK_HOME, GRADLE_USER_HOME,
     ANDROID_USER_HOME, and adb on PATH
 
+  <DevRoot>: -DevRoot if given, else the R3_DEV_ROOT user variable (saved by
+  setup-toolchain.ps1 and this script), else a "dev" folder on the drive this
+  repo is on.
+
   Safe to run again: finished steps are skipped. Log: logs\android-setup.log
   Run: scripts\setup-android.cmd
 #>
 param(
-    [string]$DevRoot = "H:\dev"
+    [string]$DevRoot = ""
 )
+
+if (-not $DevRoot) { $DevRoot = [Environment]::GetEnvironmentVariable("R3_DEV_ROOT", "User") }
+if (-not $DevRoot) { $DevRoot = Join-Path (Split-Path -Qualifier $PSScriptRoot) "dev" }
 
 $ErrorActionPreference = "Stop"
 $ProgressPreference = "SilentlyContinue"   # makes Invoke-WebRequest much faster
@@ -35,7 +43,7 @@ $NdkVersion       = "30.0.16248370"
 $SdkPackages      = @("platform-tools", "platforms;android-37.0", "build-tools;37.0.0", "ndk;$NdkVersion")
 $RustTargets      = @("aarch64-linux-android", "armv7-linux-androideabi", "i686-linux-android", "x86_64-linux-android")
 
-if ($DevRoot -match '^[Cc]:') { throw "DevRoot must not be on C:" }
+if ($DevRoot -match '^[Cc]:') { throw "The tools folder must not be on C:. Pick another drive, e.g. -DevRoot D:\dev" }
 
 $root        = Split-Path $PSScriptRoot -Parent
 $TmpDir      = Join-Path $DevRoot "tmp"
@@ -186,6 +194,7 @@ kotlin.compiler.execution.strategy=in-process
         NDK_HOME          = $NdkHome
         GRADLE_USER_HOME  = $GradleHome
         ANDROID_USER_HOME = $AndroidUser
+        R3_DEV_ROOT       = $DevRoot
     }
     foreach ($name in $vars.Keys) { [Environment]::SetEnvironmentVariable($name, $vars[$name], "User") }
     $platformTools = Join-Path $Sdk "platform-tools"

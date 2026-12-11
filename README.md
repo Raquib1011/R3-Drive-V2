@@ -18,13 +18,13 @@ crates/
   r3-desktop/  the R3-Drive app (Tauri 2 window + Rust commands); gen/android is the Android project
   r3-ui/       the interface, written in Rust (Leptos) and compiled to WebAssembly; styling in style.css
 scripts/
-  setup-toolchain.ps1   one-time setup on H: (nothing on C:): Rust, MinGW and the UI build tools
+  setup-toolchain.ps1   one-time setup in the tools folder (nothing on C:): Rust, MinGW and the UI build tools
   setup-ui-tools.cmd    only the UI build tools (if the Rust toolchain is already set up)
   check.cmd             run all tests, log in logs\check.log
   build-desktop.cmd     build the desktop app (debug) and start it
   package.cmd           release build into dist\R3-Drive\ (portable folder)
-  setup-android.cmd     one-time Android tools setup on H:\dev (JDK, SDK, NDK, Rust targets, tauri-cli)
-  make-android-key.cmd  one-time: the Android signing key, in H:\dev\android\keys
+  setup-android.cmd     one-time Android tools setup in the tools folder (JDK, SDK, NDK, Rust targets, tauri-cli)
+  make-android-key.cmd  one-time: the Android signing key, in <tools folder>\android\keys
   build-android.cmd     signed release APK into dist\R3-Drive.apk (-Debug for a debug build)
 ```
 
@@ -36,7 +36,7 @@ Uses the GNU toolchain (`x86_64-pc-windows-gnu`) with a portable WinLibs MinGW, 
 powershell -ExecutionPolicy Bypass -File .\scripts\setup-toolchain.ps1 -RemoveOldC
 ```
 
-This puts rustup, cargo, MinGW, build output (`H:\dev\target`) and all build temp files under `H:\dev` (change with `-DevRoot`). Reopen VS Code afterwards. Build output lives outside the project because MinGW's `windres` (used for the app icon) can't handle spaces in paths.
+This puts rustup, cargo, MinGW, build output (`<tools folder>\target`) and all build temp files in one tools folder. By default that is a `dev` folder on the drive this repo is on (repo on `E:` → `E:\dev`); pass `-DevRoot D:\somewhere` to choose another. The scripts remember the choice in the `R3_DEV_ROOT` user variable, and refuse `C:` to keep the system drive clean. Reopen VS Code afterwards. Build output lives outside the project because MinGW's `windres` (used for the app icon) can't handle spaces in paths.
 
 ## Desktop app
 
@@ -55,8 +55,8 @@ The phone app connects to PCs that share folders: it finds them on the Wi-Fi (or
 
 **Building (on the PC, once per new version):**
 
-1. One time: `scripts\setup-android.cmd` installs the Android tools into `H:\dev` (nothing on C:).
-2. One time: `scripts\make-android-key.cmd` makes the signing key in `H:\dev\android\keys`. Android only installs an update over an older version when both are signed with the same key, so back that folder up and keep it private (it never goes in the repo). If it's lost, friends have to uninstall the app once before installing a newer one.
+1. One time: `scripts\setup-android.cmd` installs the Android tools into the tools folder (nothing on C:).
+2. One time: `scripts\make-android-key.cmd` makes the signing key in `<tools folder>\android\keys`. Android only installs an update over an older version when both are signed with the same key, so back that folder up and keep it private (it never goes in the repo). If it's lost, friends have to uninstall the app once before installing a newer one.
 3. `scripts\build-android.cmd` builds `dist\R3-Drive.apk` (64-bit ARM, which covers almost every phone from the last ten years). Log: `logs\android.log`. For a newer version, raise `version` in `crates\r3-desktop\tauri.conf.json` first, so phones see it as an update.
 
 **Installing on a phone:**
@@ -79,7 +79,7 @@ With USB debugging on, `adb install -r dist\R3-Drive.apk` does the same from the
 
 ```powershell
 cargo test
-cargo build --release          # outputs go to H:\dev\target\release\
+cargo build --release          # outputs go to <tools folder>\target\release\
 ```
 
 **On the PC with the files:**

@@ -1,5 +1,5 @@
 # One-time: tools for building the Rust (Leptos) UI. Everything installs into
-# CARGO_HOME / RUSTUP_HOME (H:\dev), nothing on C:. Log: logs\tools.log
+# CARGO_HOME / RUSTUP_HOME (the tools folder from setup-toolchain.ps1), nothing on C:. Log: logs\tools.log
 # Continue: cargo writes progress to stderr, which Windows PowerShell 5 would
 # otherwise treat as a fatal error when redirected.
 $ErrorActionPreference = "Continue"

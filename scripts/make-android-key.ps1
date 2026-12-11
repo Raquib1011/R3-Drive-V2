@@ -6,8 +6,12 @@
   Android only installs signed apps, and an update only installs over the
   old version when both are signed with the same key. This makes that key:
 
-    H:\dev\android\keys\r3drive-release.jks     the key
-    H:\dev\android\keys\keystore.properties     where it is + its password
+    <DevRoot>\android\keys\r3drive-release.jks     the key
+    <DevRoot>\android\keys\keystore.properties     where it is + its password
+
+  <DevRoot> is the tools folder: -DevRoot if given, else the R3_DEV_ROOT user
+  variable (saved by the setup scripts), else a "dev" folder on the drive
+  this repo is on.
 
   The password is random and lives only in that folder: never in the repo.
   Back the folder up (a USB stick is fine). If it is lost, friends have to
@@ -17,8 +21,11 @@
   Run: scripts\make-android-key.cmd
 #>
 param(
-    [string]$DevRoot = "H:\dev"
+    [string]$DevRoot = ""
 )
+
+if (-not $DevRoot) { $DevRoot = [Environment]::GetEnvironmentVariable("R3_DEV_ROOT", "User") }
+if (-not $DevRoot) { $DevRoot = Join-Path (Split-Path -Qualifier $PSScriptRoot) "dev" }
 
 $ErrorActionPreference = "Stop"
 $keysDir = Join-Path $DevRoot "android\keys"
