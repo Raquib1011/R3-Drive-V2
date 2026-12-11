@@ -85,7 +85,9 @@ async fn forward(
     Path((secret, conn, path)): Path<(String, u64, String)>,
     headers: HeaderMap,
 ) -> Response {
-    if secret.as_bytes() != st.secret.as_bytes() {
+    // Other programs (and, on Android, other apps) can reach 127.0.0.1 too:
+    // compare in constant time so the secret can't be guessed piece by piece.
+    if !same_secret(secret.as_bytes(), st.secret.as_bytes()) {
         return StatusCode::NOT_FOUND.into_response();
     }
     let Some(c) = st.conns.lock().unwrap_or_else(|e| e.into_inner()).get(&conn).cloned() else {
@@ -108,9 +110,16 @@ async fn forward(
                     out = out.header(h, v);
                 }
             }
-            out.body(Body::new(body))
-                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response())
+            let mut res = out
+                .body(Body::new(body))
+                .unwrap_or_else(|_| StatusCode::BAD_GATEWAY.into_response());
+            r3_core::server::no_active_content(res.headers_mut());
+            res
         }
         Err(e) => (StatusCode::BAD_GATEWAY, e.to_string()).into_response(),
     }
+}
+
+fn same_secret(a: &[u8], b: &[u8]) -> bool {
+    a.len() == b.len() && a.iter().zip(b).fold(0u8, |acc, (x, y)| acc | (x ^ y)) == 0
 }

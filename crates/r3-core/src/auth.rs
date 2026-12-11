@@ -52,6 +52,10 @@ pub const SESSION_TTL: Duration = Duration::from_secs(12 * 60 * 60);
 pub const HANDSHAKE_TTL: Duration = Duration::from_secs(60);
 /// Unfinished handshakes allowed per device (stops memory exhaustion).
 pub const MAX_PENDING_PER_IP: usize = 8;
+/// Unfinished handshakes allowed in total, from all devices together.
+pub const MAX_PENDING_TOTAL: usize = 1024;
+/// Lockout records kept before old, expired ones are cleaned up.
+const LOCKOUT_PURGE_AT: usize = 4096;
 
 // ---------- wire types (shared by server and client) ----------
 
@@ -246,6 +250,9 @@ impl Lockout {
     }
 
     pub fn record_failure(&mut self, ip: IpAddr, now: Instant) -> FailureOutcome {
+        if self.map.len() >= LOCKOUT_PURGE_AT {
+            self.purge(now);
+        }
         let s = self.map.entry(ip).or_insert_with(|| Strikes::fresh(now));
         if s.locked_until.is_none() && now.saturating_duration_since(s.last_event) > FORGET_AFTER {
             *s = Strikes::fresh(now);
@@ -344,7 +351,9 @@ impl AuthState {
         inner.lockout.check(ip, now).map_err(|retry_after| AuthError::Locked { retry_after })?;
 
         inner.pending.retain(|_, p| now.saturating_duration_since(p.created) < HANDSHAKE_TTL);
-        if inner.pending.values().filter(|p| p.ip == ip).count() >= MAX_PENDING_PER_IP {
+        if inner.pending.len() >= MAX_PENDING_TOTAL
+            || inner.pending.values().filter(|p| p.ip == ip).count() >= MAX_PENDING_PER_IP
+        {
             return Err(AuthError::TooManyPending);
         }
 

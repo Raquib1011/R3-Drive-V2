@@ -182,21 +182,20 @@ impl Ctx {
         spawn_local(async move {
             match call::<String>("download", DownloadArgs { conn_id: conn, path: path.clone(), folder }).await {
                 Ok(dest) => {
+                    // Downloading the same file again saves it under a new
+                    // name ("x (1).ext"), so the row starts over with it.
                     let id = format!("{conn}:{path}");
-                    let existing = self.downloads.with_untracked(|v| v.iter().find(|d| d.id == id).cloned());
-                    match existing {
-                        Some(d) => d.state.set(DlState::Running),
-                        None => self.downloads.update(|v| {
-                            v.insert(0, Download {
-                                id,
-                                name,
-                                dest,
-                                done: RwSignal::new(0),
-                                total: RwSignal::new(None),
-                                state: RwSignal::new(DlState::Running),
-                            })
-                        }),
-                    }
+                    self.downloads.update(|v| {
+                        v.retain(|d| d.id != id);
+                        v.insert(0, Download {
+                            id,
+                            name,
+                            dest,
+                            done: RwSignal::new(0),
+                            total: RwSignal::new(None),
+                            state: RwSignal::new(DlState::Running),
+                        })
+                    });
                 }
                 Err(e) => self.error.set(e),
             }

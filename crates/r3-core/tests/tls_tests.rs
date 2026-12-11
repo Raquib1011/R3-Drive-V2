@@ -9,6 +9,7 @@ use common::*;
 use r3_core::{
     auth::AuthError,
     client::{fetch_fingerprint, Client, ClientError},
+    downloads::partial_path,
     server::{serve_tls, AppState},
     share::Share,
     tls::{format_fingerprint, parse_fingerprint, Fingerprint, TlsIdentity},
@@ -65,20 +66,31 @@ async fn full_flow_over_tls() {
     let n = client.download(&session, "hello.txt", &dest, |_, _| {}).await.unwrap();
     assert_eq!(n, 11);
     assert_eq!(std::fs::read(&dest).unwrap(), b"hello world");
+    assert!(!partial_path(&dest).exists());
 
-    // Resume: keep the first 6 bytes, fetch only the rest.
-    std::fs::write(&dest, b"hello ").unwrap();
+    // An existing file is never replaced.
+    let err = client.download(&session, "hello.txt", &dest, |_, _| {}).await.err().unwrap();
+    assert!(matches!(err, ClientError::Exists(_)), "{err:?}");
+    assert_eq!(std::fs::read(&dest).unwrap(), b"hello world");
+
+    // Resume: an unfinished download keeps its first 6 bytes, fetches the rest.
+    let resumed = tmp.path().join("resumed.txt");
+    std::fs::write(partial_path(&resumed), b"hello ").unwrap();
     let mut seen_total = None;
     let n = client
-        .download(&session, "hello.txt", &dest, |_, total| seen_total = total)
+        .download(&session, "hello.txt", &resumed, |_, total| seen_total = total)
         .await
         .unwrap();
     assert_eq!(n, 11);
     assert_eq!(seen_total, Some(11));
-    assert_eq!(std::fs::read(&dest).unwrap(), b"hello world");
+    assert_eq!(std::fs::read(&resumed).unwrap(), b"hello world");
+    assert!(!partial_path(&resumed).exists());
 
-    // Already complete: nothing to fetch.
-    assert_eq!(client.download(&session, "hello.txt", &dest, |_, _| {}).await.unwrap(), 11);
+    // A part that doesn't fit the file on the server: start over.
+    let stale = tmp.path().join("stale.txt");
+    std::fs::write(partial_path(&stale), b"something much longer").unwrap();
+    assert_eq!(client.download(&session, "hello.txt", &stale, |_, _| {}).await.unwrap(), 11);
+    assert_eq!(std::fs::read(&stale).unwrap(), b"hello world");
 
     let nested = tmp.path().join("inner.txt");
     client.download(&session, "sub/inner.txt", &nested, |_, _| {}).await.unwrap();
@@ -130,7 +142,8 @@ async fn discovery_finds_local_server() {
     // Loopback only, so the test never triggers a Windows Firewall prompt.
     use r3_core::discovery::{discover_at, respond_on, Announcement, DISCOVERY_PORT};
     use std::net::Ipv4Addr;
-    let ann = Announcement { port: 7878, fingerprint: "AB:CD".into(), shares: vec!["Movies".into()] };
+    let fp = format_fingerprint(&TlsIdentity::generate().unwrap().fingerprint());
+    let ann = Announcement { port: 7878, fingerprint: fp.clone(), shares: vec!["Movies".into()] };
     let responder = tokio::spawn(respond_on(Ipv4Addr::LOCALHOST, ann));
     tokio::time::sleep(std::time::Duration::from_millis(200)).await;
     if responder.is_finished() {
@@ -142,7 +155,32 @@ async fn discovery_finds_local_server() {
         .await
         .unwrap();
     responder.abort();
-    assert!(found.iter().any(|f| f.shares == ["Movies"] && f.addr.port() == 7878), "{found:?}");
+    assert!(
+        found.iter().any(|f| f.shares == ["Movies"] && f.addr.port() == 7878 && f.fingerprint == fp),
+        "{found:?}"
+    );
+}
+
+#[tokio::test]
+async fn discovery_ignores_replies_without_a_real_fingerprint() {
+    use r3_core::discovery::{discover_at, Announcement};
+    use std::net::Ipv4Addr;
+    // A fake "server" on a random port answering with a bogus fingerprint.
+    let fake = tokio::net::UdpSocket::bind((Ipv4Addr::LOCALHOST, 0)).await.unwrap();
+    let target = fake.local_addr().unwrap();
+    let reply =
+        serde_json::to_vec(&Announcement { port: 7878, fingerprint: "AB:CD".into(), shares: vec!["Fake".into()] })
+            .unwrap();
+    let answer = tokio::spawn(async move {
+        let mut buf = [0u8; 64];
+        let (_, from) = fake.recv_from(&mut buf).await.unwrap();
+        fake.send_to(&reply, from).await.unwrap();
+    });
+    let found = discover_at(&[target], Ipv4Addr::LOCALHOST, std::time::Duration::from_millis(500))
+        .await
+        .unwrap();
+    answer.await.unwrap();
+    assert!(found.is_empty(), "{found:?}");
 }
 
 #[test]

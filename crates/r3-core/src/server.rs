@@ -2,7 +2,7 @@ use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
     path::PathBuf,
-    sync::Arc,
+    sync::{Arc, Mutex},
     time::{Duration, Instant, SystemTime},
 };
 
@@ -66,6 +66,49 @@ pub fn router(state: AppState) -> Router {
         .with_state(state)
 }
 
+/// Open connections allowed from one device, and in total. Far more than
+/// browsing and streaming need; stops one device from using up the server.
+pub const MAX_CONNS_PER_IP: usize = 64;
+pub const MAX_CONNS_TOTAL: usize = 512;
+
+#[derive(Default)]
+struct ConnCounts {
+    total: usize,
+    per_ip: HashMap<IpAddr, usize>,
+}
+
+/// One counted connection; dropping it frees the slot.
+struct ConnSlot {
+    counts: Arc<Mutex<ConnCounts>>,
+    ip: IpAddr,
+}
+
+impl ConnSlot {
+    fn take(counts: &Arc<Mutex<ConnCounts>>, ip: IpAddr) -> Option<Self> {
+        let mut c = counts.lock().unwrap_or_else(|e| e.into_inner());
+        let n = c.per_ip.get(&ip).copied().unwrap_or(0);
+        if c.total >= MAX_CONNS_TOTAL || n >= MAX_CONNS_PER_IP {
+            return None;
+        }
+        c.total += 1;
+        c.per_ip.insert(ip, n + 1);
+        Some(Self { counts: counts.clone(), ip })
+    }
+}
+
+impl Drop for ConnSlot {
+    fn drop(&mut self) {
+        let mut c = self.counts.lock().unwrap_or_else(|e| e.into_inner());
+        c.total = c.total.saturating_sub(1);
+        if let Some(n) = c.per_ip.get_mut(&self.ip) {
+            *n = n.saturating_sub(1);
+            if *n == 0 {
+                c.per_ip.remove(&self.ip);
+            }
+        }
+    }
+}
+
 /// Serves the API over TLS. Plain HTTP is never offered.
 pub async fn serve_tls(
     listener: tokio::net::TcpListener,
@@ -74,6 +117,7 @@ pub async fn serve_tls(
 ) -> std::io::Result<()> {
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     let app = router(state);
+    let counts = Arc::new(Mutex::new(ConnCounts::default()));
     loop {
         let (tcp, remote) = match listener.accept().await {
             Ok(conn) => conn,
@@ -83,9 +127,14 @@ pub async fn serve_tls(
                 continue;
             }
         };
+        let Some(slot) = ConnSlot::take(&counts, client_ip(remote)) else {
+            drop(tcp);
+            continue;
+        };
         let acceptor = acceptor.clone();
         let app = app.clone();
         tokio::spawn(async move {
+            let _slot = slot;
             let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await
             else {
                 return;
@@ -354,5 +403,14 @@ async fn get_file(
         .oneshot(req)
         .await
         .map_err(|_| ApiError::Internal)?;
-    Ok(res.into_response())
+    let mut res = res.into_response();
+    no_active_content(res.headers_mut());
+    Ok(res)
+}
+
+/// Shared files are data, never a web page: if one is ever opened in a
+/// browser, it can't run scripts or be guessed as a different type.
+pub fn no_active_content(headers: &mut HeaderMap) {
+    headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
+    headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
 }

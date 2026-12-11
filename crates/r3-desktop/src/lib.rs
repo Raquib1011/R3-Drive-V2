@@ -6,7 +6,7 @@
 mod proxy;
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::SocketAddr,
     path::{Path, PathBuf},
     sync::{
@@ -21,6 +21,7 @@ use proxy::{Conn, Conns, Proxy};
 use r3_core::{
     client::{fetch_fingerprint, Client},
     discovery::{self, Announcement},
+    downloads::{pick_destination, safe_file_name},
     known::KnownServers,
     server::{serve_tls, AppState as ServerState, Entry},
     share::{Share, ShareInfo},
@@ -48,6 +49,8 @@ struct Backend {
     conns: Conns,
     next_conn: AtomicU64,
     proxy: Proxy,
+    /// Files being downloaded right now, so the same file isn't written twice at once.
+    active_downloads: Arc<Mutex<HashSet<PathBuf>>>,
 }
 
 struct Running {
@@ -346,20 +349,28 @@ async fn download(
     folder: Option<String>,
 ) -> CmdResult<String> {
     let c = conn(&st, conn_id)?;
-    let name = Path::new(&path.replace('\\', "/"))
-        .file_name()
-        .ok_or("That path has no file name.")?
-        .to_owned();
+    // The name comes from the server: make it a plain, safe file name.
+    let name = safe_file_name(&path).ok_or("That file has no usable name.")?;
     let dir = match folder {
         Some(f) => PathBuf::from(f),
         None => st.downloads_dir.clone(),
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("Can't use {}: {e}", dir.display()))?;
-    let dest = dir.join(name);
+    let dest = {
+        let mut active = lock(&st.active_downloads);
+        // Never over an existing file: "name (1).ext" etc. An unfinished
+        // download of the same name continues instead.
+        let dest = pick_destination(&dir, &name).ok_or_else(|| format!("Too many files named {name} already."))?;
+        if !active.insert(dest.clone()) {
+            return Err(format!("{name} is already downloading."));
+        }
+        dest
+    };
     let id = format!("{conn_id}:{path}");
     let dest_text = dest.display().to_string();
 
     let task_id = id.clone();
+    let active = st.active_downloads.clone();
     tauri::async_runtime::spawn(async move {
         let mut last = Instant::now() - Duration::from_secs(1);
         let result = c
@@ -374,6 +385,7 @@ async fn download(
                 }
             })
             .await;
+        lock(&active).remove(&dest);
         let p = match result {
             Ok(n) => Progress { id: task_id, done: n, total: Some(n), finished: true, error: None },
             Err(e) => Progress { id: task_id, done: 0, total: None, finished: true, error: Some(e.to_string()) },
@@ -466,6 +478,7 @@ pub fn run() {
                 conns,
                 next_conn: AtomicU64::new(1),
                 proxy,
+                active_downloads: Arc::new(Mutex::new(HashSet::new())),
             });
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
             // Frameless window: the UI draws its own title bar, so the app looks

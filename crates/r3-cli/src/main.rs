@@ -1,7 +1,7 @@
 use std::{
     io::Write,
     net::SocketAddr,
-    path::{Path, PathBuf},
+    path::PathBuf,
     process::ExitCode,
     time::{Duration, Instant},
 };
@@ -10,6 +10,7 @@ use clap::{Parser, Subcommand};
 use r3_core::{
     client::{fetch_fingerprint, Client},
     discovery::{self, lan_ips},
+    downloads::{pick_destination, safe_file_name},
     kdf,
     known::KnownServers,
     portable,
@@ -92,7 +93,7 @@ async fn run(cli: Cli) -> AnyResult<()> {
         Cmd::Shares { addr } => {
             let client = trusted_client(&addr)?;
             for s in client.shares().await? {
-                println!("{}", s.name);
+                println!("{}", printable(&s.name));
             }
             Ok(())
         }
@@ -165,7 +166,7 @@ async fn find() -> AnyResult<()> {
         println!(
             "{}  [{}]{}",
             f.addr,
-            f.shares.join(", "),
+            printable(&f.shares.join(", ")),
             if trusted { "  (trusted)" } else { "  (run: r3 trust ...)" }
         );
     }
@@ -259,9 +260,9 @@ async fn ls(addr: &str, share: &str, path: &str) -> AnyResult<()> {
     let session = login(&client, share).await?;
     for e in client.list(&session, path).await? {
         if e.is_dir {
-            println!("{:>10}  {}/", "<DIR>", e.name);
+            println!("{:>10}  {}/", "<DIR>", printable(&e.name));
         } else {
-            println!("{:>10}  {}", human(e.size), e.name);
+            println!("{:>10}  {}", human(e.size), printable(&e.name));
         }
     }
     client.logout(session).await.ok();
@@ -270,15 +271,16 @@ async fn ls(addr: &str, share: &str, path: &str) -> AnyResult<()> {
 
 async fn get(addr: &str, share: &str, path: &str, out: Option<PathBuf>) -> AnyResult<()> {
     let client = trusted_client(addr)?;
-    let file_name = Path::new(&path.replace('\\', "/"))
-        .file_name()
-        .ok_or("that path has no file name")?
-        .to_owned();
+    let file_name = safe_file_name(path).ok_or("that path has no usable file name")?;
+    // A folder: "name", or "name (1)" etc. so nothing is overwritten; an
+    // unfinished download of the same name continues. A file path: used as
+    // given (an existing file there is not replaced).
     let dest = match out {
-        Some(p) if p.is_dir() => p.join(&file_name),
-        Some(p) => p,
-        None => portable::downloads_dir()?.join(&file_name),
-    };
+        Some(p) if p.is_dir() => pick_destination(&p, &file_name),
+        Some(p) => Some(p),
+        None => pick_destination(&portable::downloads_dir()?, &file_name),
+    }
+    .ok_or("too many files with that name already")?;
     let session = login(&client, share).await?;
 
     let started = Instant::now();
@@ -299,6 +301,12 @@ async fn get(addr: &str, share: &str, path: &str, out: Option<PathBuf>) -> AnyRe
     println!("Saved {} to {} in {:.1}s", human(size), dest.display(), started.elapsed().as_secs_f64());
     client.logout(session).await.ok();
     Ok(())
+}
+
+/// Names from the network, with control characters (terminal escape codes)
+/// replaced, so they can't change what the console shows.
+fn printable(s: &str) -> String {
+    s.chars().map(|c| if c.is_control() { '?' } else { c }).collect()
 }
 
 fn human(bytes: u64) -> String {

@@ -4,6 +4,7 @@
 pub mod auth;
 pub mod client;
 pub mod discovery;
+pub mod downloads;
 pub mod kdf;
 pub mod known;
 pub mod portable;

@@ -14,9 +14,16 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 
+use crate::tls::{format_fingerprint, parse_fingerprint};
+
 pub const DEFAULT_PORT: u16 = 7878;
 pub const DISCOVERY_PORT: u16 = 7879;
 const PROBE: &[u8] = b"R3DRIVE-DISCOVER-1";
+/// Anyone on the LAN can answer a probe, so a flood of fake replies is cut
+/// off here instead of filling the "Nearby" list.
+const MAX_FOUND: usize = 64;
+const MAX_SHARES_SHOWN: usize = 32;
+const MAX_SHARE_NAME_CHARS: usize = 64;
 
 /// What a server says about itself.
 #[derive(Debug, Clone, Serialize, Deserialize)]
@@ -90,9 +97,16 @@ pub async fn discover_at(targets: &[SocketAddr], bind: Ipv4Addr, wait: Duration)
         match tokio::time::timeout(left, sock.recv_from(&mut buf)).await {
             Ok(Ok((n, from))) => {
                 let Ok(a) = serde_json::from_slice::<Announcement>(&buf[..n]) else { continue };
+                let Some(fp) = parse_fingerprint(&a.fingerprint) else { continue };
                 let addr = SocketAddr::new(from.ip(), a.port);
-                if !out.iter().any(|f| f.addr == addr) {
-                    out.push(Found { addr, fingerprint: a.fingerprint, shares: a.shares });
+                if out.len() < MAX_FOUND && !out.iter().any(|f| f.addr == addr) {
+                    let shares = a
+                        .shares
+                        .into_iter()
+                        .take(MAX_SHARES_SHOWN)
+                        .map(|s| s.chars().take(MAX_SHARE_NAME_CHARS).collect())
+                        .collect();
+                    out.push(Found { addr, fingerprint: format_fingerprint(&fp), shares });
                 }
             }
             Ok(Err(_)) => continue,

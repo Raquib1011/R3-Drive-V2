@@ -4,13 +4,13 @@
 
 use std::{
     net::SocketAddr,
-    path::Path,
+    path::{Path, PathBuf},
     sync::{Arc, Mutex},
     time::Duration,
 };
 
-use http_body_util::{BodyExt, Full};
-use hyper::{body::Bytes, header, Method, Request, StatusCode};
+use http_body_util::{BodyExt, Full, Limited};
+use hyper::{body::Bytes, header, HeaderMap, Method, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use rustls::pki_types::ServerName;
@@ -24,6 +24,7 @@ use crate::{
         b64, unb64, AuthError, AuthParams, ClientHandshake, FinishRequest, FinishResponse, StartRequest,
         StartResponse,
     },
+    downloads,
     server::{Entry, ErrorBody},
     share::ShareInfo,
     tls::{self, Fingerprint},
@@ -47,6 +48,8 @@ pub enum ClientError {
     Server(StatusCode, String),
     #[error("unexpected response from server: {0}")]
     Protocol(String),
+    #[error("{} already exists", .0.display())]
+    Exists(PathBuf),
 }
 
 type Result<T> = std::result::Result<T, ClientError>;
@@ -71,9 +74,29 @@ pub struct Client {
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// Largest reply read into memory (a folder listing, an error message), so a
+/// misbehaving server can't make the app run out of memory. File downloads
+/// are streamed to disk and not limited by this.
+const MAX_REPLY_BYTES: usize = 32 * 1024 * 1024;
 
 fn protocol(e: impl std::fmt::Display) -> ClientError {
     ClientError::Protocol(e.to_string())
+}
+
+async fn body_bytes(res: hyper::Response<hyper::body::Incoming>) -> Result<Bytes> {
+    match Limited::new(res.into_body(), MAX_REPLY_BYTES).collect().await {
+        Ok(c) => Ok(c.to_bytes()),
+        Err(e) => Err(match e.downcast::<hyper::Error>() {
+            Ok(h) => ClientError::Http(*h),
+            Err(e) => protocol(format!("reply too large ({e})")),
+        }),
+    }
+}
+
+/// Start of `Content-Range: bytes START-END/TOTAL`.
+fn range_start(headers: &HeaderMap) -> Option<u64> {
+    let v = headers.get(header::CONTENT_RANGE)?.to_str().ok()?;
+    v.strip_prefix("bytes ")?.split('-').next()?.trim().parse().ok()
 }
 
 fn error_from(status: StatusCode, body: &[u8]) -> ClientError {
@@ -168,7 +191,7 @@ impl Client {
 
     async fn read_json<T: DeserializeOwned>(res: hyper::Response<hyper::body::Incoming>) -> Result<T> {
         let status = res.status();
-        let bytes = res.into_body().collect().await?.to_bytes();
+        let bytes = body_bytes(res).await?;
         if status.is_success() {
             serde_json::from_slice(&bytes).map_err(protocol)
         } else {
@@ -256,9 +279,12 @@ impl Client {
         self.send(Method::GET, &uri, Some(&session.token), &extra, None).await
     }
 
-    /// Downloads `remote` to `dest`. If `dest` already holds part of the
-    /// file, only the rest is fetched. `progress(done, total)` is called as
-    /// data arrives. Returns the final size.
+    /// Downloads `remote` to `dest`, which must not exist yet (pick it with
+    /// `downloads::pick_destination`; an existing file is never replaced).
+    /// Data goes to `dest.r3part` first: if that is already there from an
+    /// interrupted download, only the rest is fetched. The file gets its
+    /// real name once complete. `progress(done, total)` is called as data
+    /// arrives. Returns the final size.
     pub async fn download(
         &self,
         session: &Session,
@@ -266,45 +292,64 @@ impl Client {
         dest: &Path,
         mut progress: impl FnMut(u64, Option<u64>),
     ) -> Result<u64> {
-        let uri = format!("/api/shares/{}/file/{}", session.share_id, encode_path(remote));
-        let existing = tokio::fs::metadata(dest).await.map(|m| m.len()).unwrap_or(0);
-        let extra = if existing > 0 {
-            vec![(header::RANGE, format!("bytes={existing}-"))]
-        } else {
-            Vec::new()
-        };
-        let res = self.send(Method::GET, &uri, Some(&session.token), &extra, None).await?;
-        let status = res.status();
-        let len: Option<u64> = res
-            .headers()
-            .get(header::CONTENT_LENGTH)
-            .and_then(|v| v.to_str().ok())
-            .and_then(|v| v.parse().ok());
-
-        let (mut file, mut done) = match status {
-            StatusCode::PARTIAL_CONTENT => {
-                (tokio::fs::OpenOptions::new().append(true).open(dest).await?, existing)
-            }
-            StatusCode::OK => (tokio::fs::File::create(dest).await?, 0),
-            // We already have the whole file.
-            StatusCode::RANGE_NOT_SATISFIABLE if existing > 0 => return Ok(existing),
-            _ => {
-                let bytes = res.into_body().collect().await?.to_bytes();
-                return Err(error_from(status, &bytes));
-            }
-        };
-        let total = len.map(|n| n + done);
-
-        let mut body = res.into_body();
-        while let Some(frame) = body.frame().await {
-            let frame = frame?;
-            if let Some(data) = frame.data_ref() {
-                file.write_all(data).await?;
-                done += data.len() as u64;
-                progress(done, total);
-            }
+        if dest.symlink_metadata().is_ok() {
+            return Err(ClientError::Exists(dest.to_path_buf()));
         }
-        file.flush().await?;
-        Ok(done)
+        let part = downloads::partial_path(dest);
+        let uri = format!("/api/shares/{}/file/{}", session.share_id, encode_path(remote));
+        let mut resume = true;
+        loop {
+            let existing = if resume { tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0) } else { 0 };
+            let extra = if existing > 0 {
+                vec![(header::RANGE, format!("bytes={existing}-"))]
+            } else {
+                Vec::new()
+            };
+            let res = self.send(Method::GET, &uri, Some(&session.token), &extra, None).await?;
+            let status = res.status();
+            let len: Option<u64> = res
+                .headers()
+                .get(header::CONTENT_LENGTH)
+                .and_then(|v| v.to_str().ok())
+                .and_then(|v| v.parse().ok());
+
+            let (mut file, mut done) = match status {
+                StatusCode::PARTIAL_CONTENT if existing > 0 && range_start(res.headers()) == Some(existing) => {
+                    (tokio::fs::OpenOptions::new().append(true).open(&part).await?, existing)
+                }
+                StatusCode::OK => (tokio::fs::File::create(&part).await?, 0),
+                // The unfinished part doesn't match the file on the server
+                // (it changed, or got smaller): start over, once.
+                StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE if resume => {
+                    resume = false;
+                    continue;
+                }
+                _ => {
+                    let bytes = body_bytes(res).await?;
+                    return Err(error_from(status, &bytes));
+                }
+            };
+            let total = len.map(|n| n + done);
+
+            let mut body = res.into_body();
+            while let Some(frame) = body.frame().await {
+                let frame = frame?;
+                if let Some(data) = frame.data_ref() {
+                    file.write_all(data).await?;
+                    done += data.len() as u64;
+                    progress(done, total);
+                }
+            }
+            file.flush().await?;
+            drop(file); // Windows can't rename an open file.
+            if total.is_some_and(|t| t != done) {
+                return Err(protocol("the download ended early; try again to continue it"));
+            }
+            if dest.symlink_metadata().is_ok() {
+                return Err(ClientError::Exists(dest.to_path_buf()));
+            }
+            tokio::fs::rename(&part, dest).await?;
+            return Ok(done);
+        }
     }
 }
