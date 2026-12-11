@@ -11,6 +11,10 @@ r3-downloads/
 crates/r3-desktop/gen/
 crates/r3-ui/dist/
 
+# Personal working notes (machine details, local paths) - kept out of the repo
+/HANDOFF.md
+/CLAUDE.md
+
 # Editor / OS clutter
 .vscode/*
 !.vscode/extensions.json
