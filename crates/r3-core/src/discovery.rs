@@ -14,7 +14,7 @@ use std::{
 use serde::{Deserialize, Serialize};
 use tokio::net::UdpSocket;
 
-use crate::tls::{format_fingerprint, parse_fingerprint};
+use crate::tls::{format_fingerprint, parse_fingerprint, Fingerprint};
 
 pub const DEFAULT_PORT: u16 = 7878;
 pub const DISCOVERY_PORT: u16 = 7879;
@@ -134,6 +134,34 @@ pub fn lan_ips() -> Vec<IpAddr> {
         }
     }
     out
+}
+
+/// Text of the QR code a sharing PC shows: every LAN address it has (a phone
+/// may only reach one of them) and its certificate fingerprint. Never a
+/// password. `r3://192.168.0.181:7878,10.0.0.5:7878?fp=<64 hex>`
+pub fn qr_text(addrs: &[SocketAddr], fp: &Fingerprint) -> String {
+    let list: Vec<String> = addrs.iter().take(MAX_QR_ADDRS).map(|a| a.to_string()).collect();
+    let hex: String = fp.iter().map(|b| format!("{b:02X}")).collect();
+    format!("r3://{}?fp={hex}", list.join(","))
+}
+
+/// Most addresses put in (or read from) a QR code.
+pub const MAX_QR_ADDRS: usize = 4;
+
+/// Reads a QR code made by `qr_text`. `None` for anything else, so a random
+/// QR code can't point the app somewhere.
+pub fn parse_qr(text: &str) -> Option<(Vec<SocketAddr>, Fingerprint)> {
+    let rest = text.trim().strip_prefix("r3://")?;
+    let (addrs, query) = rest.split_once('?')?;
+    let fp = query
+        .split('&')
+        .find_map(|kv| kv.strip_prefix("fp="))
+        .and_then(parse_fingerprint)?;
+    let addrs: Vec<SocketAddr> = addrs.split(',').filter_map(parse_addr).take(MAX_QR_ADDRS).collect();
+    if addrs.is_empty() {
+        return None;
+    }
+    Some((addrs, fp))
 }
 
 /// `192.168.1.20` or `192.168.1.20:7878`.

@@ -59,6 +59,13 @@ pub mod icons {
     pub const PLUS: &str = r#"<path d="M12 5v14M5 12h14"/>"#;
     pub const REFRESH: &str = r#"<path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4"/>"#;
     pub const SIGNAL: &str = r#"<path d="M5 12.5a7 7 0 0 1 14 0M8 12.5a4 4 0 0 1 8 0"/><circle cx="12" cy="12.5" r="1.2"/>"#;
+    pub const BACK: &str = r#"<path d="M15 5l-7 7 7 7"/>"#;
+    pub const CHEVRON: &str = r#"<path d="M9.5 5.5L16 12l-6.5 6.5"/>"#;
+    pub const DOWNLOAD: &str = r#"<path d="M12 4v11m-5-5l5 5 5-5"/><path d="M5 19.5h14"/>"#;
+    pub const SCAN: &str = r#"<path d="M4 8.5v-3A1.5 1.5 0 0 1 5.5 4h3M15.5 4h3A1.5 1.5 0 0 1 20 5.5v3M20 15.5v3a1.5 1.5 0 0 1-1.5 1.5h-3M8.5 20h-3A1.5 1.5 0 0 1 4 18.5v-3"/><rect x="8" y="8" width="3" height="3" rx=".5"/><rect x="13" y="8" width="3" height="3" rx=".5"/><rect x="8" y="13" width="3" height="3" rx=".5"/><path d="M13.5 13.5h2v2"/>"#;
+    pub const PLAY: &str = r#"<path d="M8.5 5.8v12.4a.8.8 0 0 0 1.2.7l9.6-6.2a.8.8 0 0 0 0-1.4L9.7 5.1a.8.8 0 0 0-1.2.7z"/>"#;
+    pub const OPEN_APP: &str = r#"<path d="M14 4.5h5.5V10M19.5 4.5L11 13"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>"#;
+    pub const WIFI: &str = r#"<path d="M3.5 9.5a12 12 0 0 1 17 0M6.5 12.8a7.5 7.5 0 0 1 11 0M9.5 16a3.2 3.2 0 0 1 5 0"/><circle cx="12" cy="19" r="1"/>"#;
 }
 
 #[component]

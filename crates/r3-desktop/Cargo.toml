@@ -31,3 +31,7 @@ qrcode = { version = "0.14", default-features = false, features = ["svg"] }
 # Native folder picker: Windows only (Android has no such dialog).
 [target.'cfg(not(any(target_os = "android", target_os = "ios")))'.dependencies]
 rfd = "0.15"
+
+# Phone only: the camera QR scanner (reads the QR code the sharing PC shows).
+[target.'cfg(any(target_os = "android", target_os = "ios"))'.dependencies]
+tauri-plugin-barcode-scanner = "2"

@@ -5,6 +5,39 @@
 
 mod proxy;
 
+/// The app's own Kotlin helper on Android (gen/android/app/src/main/java/
+/// com/raquib/r3drive/R3Plugin.kt): local network permission, handing a
+/// stream to a video app, leaving the app. Only the Rust commands below call
+/// it; the page has no permission to reach it directly.
+#[cfg(target_os = "android")]
+mod android {
+    use serde::{de::DeserializeOwned, Serialize};
+    use tauri::{
+        plugin::{mobile::PluginInvokeError, Builder, PluginHandle, TauriPlugin},
+        Manager, Wry,
+    };
+
+    pub struct Native(PluginHandle<Wry>);
+
+    impl Native {
+        pub async fn call<T: DeserializeOwned>(&self, cmd: &str, args: impl Serialize) -> Result<T, String> {
+            self.0.run_mobile_plugin_async(cmd, args).await.map_err(|e| match e {
+                PluginInvokeError::InvokeRejected(r) => r.message.unwrap_or_else(|| "Android said no.".into()),
+                other => other.to_string(),
+            })
+        }
+    }
+
+    pub fn init() -> TauriPlugin<Wry> {
+        Builder::new("r3-android")
+            .setup(|app, api| {
+                app.manage(Native(api.register_android_plugin("com.raquib.r3drive", "R3Plugin")?));
+                Ok(())
+            })
+            .build()
+    }
+}
+
 use std::{
     collections::{HashMap, HashSet},
     net::SocketAddr,
@@ -73,11 +106,40 @@ struct AppInfo {
     /// Phone app: connect only (no sharing yet), no folder picker.
     mobile: bool,
     downloads: String,
+    /// Where downloads go, the way the phone's Files app shows it.
+    downloads_label: String,
 }
 
 #[tauri::command]
 fn app_info(st: State<'_, Backend>) -> AppInfo {
-    AppInfo { mobile: cfg!(mobile), downloads: st.downloads_dir.display().to_string() }
+    AppInfo {
+        mobile: cfg!(mobile),
+        downloads: st.downloads_dir.display().to_string(),
+        downloads_label: friendly_location(&st.downloads_dir),
+    }
+}
+
+/// `/storage/emulated/0/Download/R3-Drive` (or the older `/sdcard/...` name
+/// for the same place) is the phone's own storage, not a memory card. Show
+/// it the way the Files app does: "Internal storage › Download › R3-Drive".
+fn friendly_location(path: &Path) -> String {
+    let text = path.to_string_lossy().replace('\\', "/");
+    let rest = ["/sdcard/", "/storage/self/primary/"]
+        .iter()
+        .find_map(|p| text.strip_prefix(p).map(str::to_string))
+        .or_else(|| {
+            // /storage/emulated/<user>/...
+            let after = text.strip_prefix("/storage/emulated/")?;
+            let (user, rest) = after.split_once('/')?;
+            user.chars().all(|c| c.is_ascii_digit()).then(|| rest.to_string())
+        });
+    match rest {
+        Some(rest) => {
+            let parts: Vec<&str> = rest.split('/').filter(|s| !s.is_empty()).collect();
+            std::iter::once("Internal storage").chain(parts).collect::<Vec<_>>().join(" › ")
+        }
+        None => path.display().to_string(),
+    }
 }
 
 // ---------- sharing ----------
@@ -209,10 +271,10 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
         let _ = discovery::respond(announcement).await;
     });
 
-    let addresses: Vec<String> =
-        discovery::lan_ips().into_iter().map(|ip| SocketAddr::new(ip, port).to_string()).collect();
-    let hex = format_fingerprint(&fp).replace(':', "");
-    let qr = addresses.first().and_then(|a| qr_data_url(&format!("r3://{a}?fp={hex}")));
+    let socket_addrs: Vec<SocketAddr> = discovery::lan_ips().into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
+    let addresses: Vec<String> = socket_addrs.iter().map(|a| a.to_string()).collect();
+    // Every address (a phone may reach only one of them) + the fingerprint.
+    let qr = (!socket_addrs.is_empty()).then(|| qr_data_url(&discovery::qr_text(&socket_addrs, &fp))).flatten();
     let status = ServerStatus {
         running: true,
         port,
@@ -241,6 +303,13 @@ fn known(st: &Backend) -> CmdResult<KnownServers> {
 
 fn parse_addr(addr: &str) -> CmdResult<SocketAddr> {
     discovery::parse_addr(addr).ok_or_else(|| format!("\"{addr}\" is not an address like 192.168.1.20"))
+}
+
+/// This device's own LAN addresses, to help when a PC can't be reached (a
+/// phone on a guest network or behind an extender has a different range).
+#[tauri::command]
+fn my_addresses() -> Vec<String> {
+    discovery::lan_ips().into_iter().map(|ip| ip.to_string()).collect()
 }
 
 #[tauri::command]
@@ -289,6 +358,44 @@ fn trust(st: State<'_, Backend>, addr: String, fingerprint: String) -> CmdResult
     k.save().map_err(err)
 }
 
+/// Connects to the PC whose QR code was scanned and returns the address that
+/// worked. The QR code (read off the PC's own screen) carries the PC's
+/// certificate fingerprint, so a PC that shows exactly that certificate is
+/// trusted without the manual check. A different certificate is refused:
+/// someone else may be answering on that address.
+#[tauri::command]
+async fn connect_qr(st: State<'_, Backend>, text: String) -> CmdResult<String> {
+    let (addrs, want) = discovery::parse_qr(&text)
+        .ok_or("That isn't an R3-Drive code. Scan the QR code shown on the PC's Share page.")?;
+    let mut tries = tokio::task::JoinSet::new();
+    for a in addrs.clone() {
+        tries.spawn(async move { (a, fetch_fingerprint(a).await) });
+    }
+    let mut wrong_pc = false;
+    let mut last_error = None;
+    while let Some(done) = tries.join_next().await {
+        let Ok((addr, result)) = done else { continue };
+        match result {
+            Ok(fp) if fp == want => {
+                tries.abort_all();
+                let mut k = known(&st)?;
+                k.insert(&addr.to_string(), &fp);
+                k.save().map_err(err)?;
+                return Ok(addr.to_string());
+            }
+            Ok(_) => wrong_pc = true,
+            Err(e) => last_error = Some(e.to_string()),
+        }
+    }
+    if wrong_pc {
+        return Err("The PC at that address doesn't match its QR code, so R3-Drive didn't connect. \
+                    Make sure you scanned the code on the PC you meant, then try again."
+            .into());
+    }
+    let list: Vec<String> = addrs.iter().map(|a| a.to_string()).collect();
+    Err(format!("Can't reach {}: {}", list.join(" or "), last_error.unwrap_or_else(|| "no answer".into())))
+}
+
 fn trusted_client(st: &Backend, addr: &str) -> CmdResult<Client> {
     let sa = parse_addr(addr)?;
     let fp: Fingerprint = known(st)?.get(&sa.to_string()).ok_or("This server isn't trusted yet.")?;
@@ -322,6 +429,7 @@ async fn list_dir(st: State<'_, Backend>, conn_id: u64, path: String) -> CmdResu
 
 #[tauri::command]
 async fn logout(st: State<'_, Backend>, conn_id: u64) -> CmdResult<()> {
+    st.proxy.forget(conn_id);
     let removed = lock(&st.conns).remove(&conn_id);
     if let Some(c) = removed.and_then(|c| Arc::try_unwrap(c).ok()) {
         let _ = c.client.logout(c.session).await;
@@ -398,7 +506,105 @@ async fn download(
 #[tauri::command]
 fn stream_url(st: State<'_, Backend>, conn_id: u64, path: String) -> CmdResult<String> {
     conn(&st, conn_id)?;
-    Ok(st.proxy.url(conn_id, &path))
+    st.proxy.url(conn_id, &path).map_err(err)
+}
+
+/// Media type for a file name, so video apps know what they're getting.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn media_type(path: &str) -> &'static str {
+    let ext = path.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+    match ext.as_str() {
+        "mp4" | "m4v" => "video/mp4",
+        "mkv" => "video/x-matroska",
+        "webm" => "video/webm",
+        "avi" => "video/x-msvideo",
+        "mov" => "video/quicktime",
+        "wmv" => "video/x-ms-wmv",
+        "flv" => "video/x-flv",
+        "ts" | "m2ts" | "mts" => "video/mp2t",
+        "3gp" => "video/3gpp",
+        "mpg" | "mpeg" => "video/mpeg",
+        "ogv" => "video/ogg",
+        "mp3" => "audio/mpeg",
+        "m4a" | "aac" => "audio/mp4",
+        "flac" => "audio/flac",
+        "wav" => "audio/wav",
+        "ogg" | "opus" => "audio/ogg",
+        _ => "video/*",
+    }
+}
+
+/// Phone: plays a file in a video app (VLC etc.), which handles far more
+/// formats (MKV, AVI, ...) than the built-in player.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn open_in_app(
+    st: State<'_, Backend>,
+    native: State<'_, android::Native>,
+    conn_id: u64,
+    path: String,
+) -> CmdResult<()> {
+    conn(&st, conn_id)?;
+    let url = st.proxy.url(conn_id, &path).map_err(err)?;
+    let title = path.rsplit('/').next().unwrap_or_default().to_string();
+    let args = serde_json::json!({ "url": url, "mime": media_type(&path), "title": title });
+    native.call::<serde_json::Value>("openMedia", args).await.map(|_| ())
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn open_in_app(conn_id: u64, path: String) -> CmdResult<()> {
+    let _ = (conn_id, path);
+    Err("Use \"Copy stream link\" and paste it into VLC.".into())
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[derive(Debug, Deserialize)]
+struct NetState {
+    state: String,
+}
+
+/// Phone: whether the app may use the local network ("granted", "prompt" or
+/// "denied"). With `ask`, Android shows its permission question first, if
+/// it still may. Always "granted" where no such permission exists.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn local_network(native: State<'_, android::Native>, ask: bool) -> CmdResult<String> {
+    let cmd = if ask { "requestLocalNetwork" } else { "localNetworkState" };
+    native.call::<NetState>(cmd, serde_json::json!({})).await.map(|s| s.state)
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn local_network(ask: bool) -> CmdResult<String> {
+    let _ = ask;
+    Ok("granted".into())
+}
+
+/// Phone: the app's page in Settings (to turn on a refused permission).
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn open_app_settings(native: State<'_, android::Native>) -> CmdResult<()> {
+    native.call::<serde_json::Value>("openAppSettings", serde_json::json!({})).await.map(|_| ())
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn open_app_settings() -> CmdResult<()> {
+    Ok(())
+}
+
+/// Phone: back button on the first screen leaves the app.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn leave_app(native: State<'_, android::Native>) -> CmdResult<()> {
+    native.call::<serde_json::Value>("moveToBack", serde_json::json!({})).await.map(|_| ())
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn leave_app() -> CmdResult<()> {
+    Ok(())
 }
 
 #[tauri::command]
@@ -466,7 +672,14 @@ fn writable(dir: &Path) -> bool {
 pub fn run() {
     let conns: Conns = Arc::new(Mutex::new(HashMap::new()));
 
-    tauri::Builder::default()
+    let builder = tauri::Builder::default();
+    // Phone: camera QR scanner, and the app's own Android helper.
+    #[cfg(mobile)]
+    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    #[cfg(target_os = "android")]
+    let builder = builder.plugin(android::init());
+
+    builder
         .setup(move |app| {
             use tauri::Manager;
             let (data_dir, downloads_dir) = folders(app)?;
@@ -502,18 +715,45 @@ pub fn run() {
             server_status,
             start_server,
             stop_server,
+            my_addresses,
             discover,
             probe,
             trust,
+            connect_qr,
             list_shares,
             login,
             list_dir,
             logout,
             download,
             stream_url,
+            open_in_app,
+            local_network,
+            open_app_settings,
+            leave_app,
             downloads_folder,
             open_folder,
         ])
         .run(tauri::generate_context!())
         .expect("error while running R3-Drive");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn phone_storage_is_called_internal_storage() {
+        let want = "Internal storage › Download › R3-Drive";
+        assert_eq!(friendly_location(Path::new("/sdcard/Download/R3-Drive")), want);
+        assert_eq!(friendly_location(Path::new("/storage/emulated/0/Download/R3-Drive")), want);
+        assert_eq!(friendly_location(Path::new("/storage/self/primary/Download/R3-Drive")), want);
+        assert_eq!(friendly_location(Path::new("/data/user/0/app/downloads")), "/data/user/0/app/downloads");
+    }
+
+    #[test]
+    fn video_apps_get_a_media_type() {
+        assert_eq!(media_type("a/Film.MKV"), "video/x-matroska");
+        assert_eq!(media_type("song.mp3"), "audio/mpeg");
+        assert_eq!(media_type("noext"), "video/*");
+    }
 }

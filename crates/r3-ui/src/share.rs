@@ -229,7 +229,7 @@ fn LiveStatus(status: RwSignal<ServerStatus>) -> impl IntoView {
         {move || status.with(|s| s.qr.clone()).map(|qr| view! {
             <div class="qr-row">
                 <img src=qr alt="QR code with this PC's address and fingerprint" />
-                <p class="hint">"For phones: the QR code holds the address and fingerprint, never the password."</p>
+                <p class="hint">"Phones: tap Scan QR code in the R3-Drive app. It opens this PC and lists every folder shared here; each still needs its own password. The code holds only this PC's addresses and fingerprint, never a password."</p>
             </div>
         })}
     }

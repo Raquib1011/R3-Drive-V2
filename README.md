@@ -51,7 +51,7 @@ For a portable copy, run `scripts\package.cmd`. It also makes `dist\R3-Drive.zip
 
 ## Android app
 
-The phone app connects to PCs that share folders: it finds them on the Wi-Fi (or you type the address), logs in with the share's password, browses, downloads and streams. It doesn't share folders itself.
+The phone app connects to PCs that share folders: you scan the QR code on the PC's screen (or pick the PC from those found on the Wi-Fi), log in with the folder's password, then browse, download and stream. It doesn't share folders itself.
 
 **Building (on the PC, once per new version):**
 
@@ -70,10 +70,13 @@ With USB debugging on, `adb install -r dist\R3-Drive.apk` does the same from the
 **Using it:**
 
 1. On the PC: start R3-Drive, add a folder with a password on the *Share* tab, and press *Start sharing*. That PC needs `Allow-LAN-Access.cmd` run once (see above).
-2. Connect the phone to the same Wi-Fi and open R3-Drive. The PC appears in the list after a few seconds. If it doesn't, type the address shown on the PC (like `192.168.0.181`).
-3. The first time, compare the fingerprint grid on the phone with the one on the PC's screen. If every tile matches, tap *It matches, trust it*.
-4. Pick the share, enter its password (told in person) and tap *Open*. Tap a folder to open it, *Download* to save a file, or *Play* to stream a video.
-5. Downloads go to `Download/R3-Drive` on the phone (on Android 10 and older, to the app's own storage; the app shows where). *‹ All PCs* goes back to the list.
+2. Connect the phone to the same Wi-Fi (not a guest network) and open R3-Drive. On Android 17 and newer it first asks to allow *Nearby devices*: tap *Allow*. Without it Android blocks the app from the Wi-Fi and every PC times out. If it was refused, the app offers *Open settings* (Permissions → Nearby devices).
+3. Tap *Scan QR code* and point the camera at the QR code on the PC's *Share* tab. That's all the checking needed: the code carries the PC's addresses and certificate fingerprint (never a password), and the app connects only if the PC shows exactly that certificate. Or tap the PC under *PCs nearby*; the first time, the app asks you to scan its code or compare the fingerprint grid by eye. *Type the PC's address instead* works too.
+4. The PC's shared folders are listed (one QR code per PC, whatever it shares). Tap a folder, enter its password (told in person) and tap *Open*.
+5. Tap a file: *Play* streams it in the app (MP4, WebM, MP3, ...), *Play in a video app* hands it to VLC or another player for MKV, AVI and the rest, *Download* saves it. Android's back button goes back a step.
+6. Downloads go to *Internal storage › Download › R3-Drive* (the phone's own storage, no memory card needed; on Android 10 and older, the app's own folder). The downloads button at the top right shows progress.
+
+**Streaming to other apps:** the phone app streams through a small server inside itself that only listens on the phone (127.0.0.1). Each *Play* gets its own random link that opens that one file and stops working when you leave the folder. VLC for Android (free on the Play Store) plays almost any format.
 
 ## Command line
 
@@ -123,7 +126,7 @@ Send the token as `Authorization: Bearer <token>`, or `?token=<token>` for media
 
 - **Discovery** (UDP port 7879) only announces port, fingerprint and share names. It's a hint: you still compare the fingerprint before trusting.
 - **Portable:** everything the app writes goes next to the executable (`r3-data\` for the certificate, key and trusted servers, `r3-downloads\` for downloads). It never uses AppData, temp folders or the C: drive.
-- **Passwords are never sent automatically.** The sharer tells people in person. QR codes and discovery carry only the address and certificate fingerprint.
+- **Passwords are never sent automatically.** The sharer tells people in person. QR codes and discovery carry only the addresses and certificate fingerprint. Scanning the QR code trusts the PC only if its certificate matches the code.
 - **The password never crosses the network, not even hashed.** The server keeps only `Argon2id(password, salt)`. Client and server prove they know it with SPAKE2, so an eavesdropper or a fake server can't test guesses offline.
 - **Certificate pinning.** Clients trust a server only by its certificate fingerprint, checked by eye once with `r3 trust`. The login is also bound to that fingerprint, so a man-in-the-middle fails even if the check was skipped.
 - **Sessions** are random 256-bit tokens, valid for 12 hours, only for the share and the device that logged in.

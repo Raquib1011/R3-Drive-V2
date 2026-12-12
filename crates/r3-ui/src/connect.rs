@@ -20,20 +20,43 @@ enum Mode {
 }
 
 #[derive(Clone, PartialEq)]
-enum DlState {
+pub(crate) enum DlState {
     Running,
     Done,
     Failed(String),
 }
 
 #[derive(Clone)]
-struct Download {
-    id: String,
-    name: String,
-    dest: String,
-    done: RwSignal<u64>,
-    total: RwSignal<Option<u64>>,
-    state: RwSignal<DlState>,
+pub(crate) struct Download {
+    pub id: String,
+    pub name: String,
+    pub dest: String,
+    pub done: RwSignal<u64>,
+    pub total: RwSignal<Option<u64>>,
+    pub state: RwSignal<DlState>,
+}
+
+impl Download {
+    pub fn new(id: String, name: String, dest: String) -> Self {
+        Self { id, name, dest, done: RwSignal::new(0), total: RwSignal::new(None), state: RwSignal::new(DlState::Running) }
+    }
+}
+
+/// Applies a `download-progress` event to the matching row.
+pub(crate) fn apply_progress(list: RwSignal<Vec<Download>>, p: Progress) {
+    list.with_untracked(|v| {
+        if let Some(d) = v.iter().find(|d| d.id == p.id) {
+            if let Some(err) = p.error {
+                d.state.set(DlState::Failed(err));
+                return;
+            }
+            d.done.set(p.done);
+            d.total.set(p.total);
+            if p.finished {
+                d.state.set(DlState::Done);
+            }
+        }
+    });
 }
 
 /// All of the page's state. Every field is a signal, so this is `Copy` and
@@ -187,14 +210,7 @@ impl Ctx {
                     let id = format!("{conn}:{path}");
                     self.downloads.update(|v| {
                         v.retain(|d| d.id != id);
-                        v.insert(0, Download {
-                            id,
-                            name,
-                            dest,
-                            done: RwSignal::new(0),
-                            total: RwSignal::new(None),
-                            state: RwSignal::new(DlState::Running),
-                        })
+                        v.insert(0, Download::new(id, name, dest))
                     });
                 }
                 Err(e) => self.error.set(e),
@@ -203,19 +219,7 @@ impl Ctx {
     }
 
     fn on_progress(self, p: Progress) {
-        self.downloads.with_untracked(|v| {
-            if let Some(d) = v.iter().find(|d| d.id == p.id) {
-                if let Some(err) = p.error {
-                    d.state.set(DlState::Failed(err));
-                    return;
-                }
-                d.done.set(p.done);
-                d.total.set(p.total);
-                if p.finished {
-                    d.state.set(DlState::Done);
-                }
-            }
-        });
+        apply_progress(self.downloads, p);
     }
 
     fn play(self, path: String, name: String) {
@@ -229,7 +233,7 @@ impl Ctx {
     }
 }
 
-fn is_media(name: &str) -> bool {
+pub(crate) fn is_media(name: &str) -> bool {
     let n = name.to_lowercase();
     [
         ".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".wmv", ".flv", ".ts", ".m2ts", ".mpg", ".mpeg", ".3gp",
@@ -239,7 +243,7 @@ fn is_media(name: &str) -> bool {
     .any(|e| n.ends_with(e))
 }
 
-fn file_icon(name: &str) -> (&'static str, &'static str) {
+pub(crate) fn file_icon(name: &str) -> (&'static str, &'static str) {
     let n = name.to_lowercase();
     let audio = [".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac"];
     let image = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic"];

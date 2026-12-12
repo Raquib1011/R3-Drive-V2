@@ -184,6 +184,26 @@ async fn discovery_ignores_replies_without_a_real_fingerprint() {
 }
 
 #[test]
+fn qr_code_round_trips_and_rejects_other_codes() {
+    use r3_core::discovery::{parse_qr, qr_text};
+    let fp: Fingerprint = core::array::from_fn(|i| i as u8 * 3);
+    let addrs = vec!["192.168.0.181:7878".parse().unwrap(), "10.0.0.5:7878".parse().unwrap()];
+    let text = qr_text(&addrs, &fp);
+    assert!(text.starts_with("r3://192.168.0.181:7878,10.0.0.5:7878?fp="), "{text}");
+    assert_eq!(parse_qr(&text), Some((addrs, fp)));
+
+    // The older single-address form still works; the default port is assumed.
+    let hex: String = fp.iter().map(|b| format!("{b:02x}")).collect();
+    let (one, _) = parse_qr(&format!("r3://192.168.1.20?fp={hex}")).unwrap();
+    assert_eq!(one, vec!["192.168.1.20:7878".parse().unwrap()]);
+
+    assert_eq!(parse_qr("https://example.com/?fp=00"), None);
+    assert_eq!(parse_qr("r3://192.168.0.181:7878"), None);
+    assert_eq!(parse_qr("r3://192.168.0.181:7878?fp=ABCD"), None);
+    assert_eq!(parse_qr(&format!("r3://not-an-ip?fp={hex}")), None);
+}
+
+#[test]
 fn parses_addresses_with_default_port() {
     use r3_core::discovery::parse_addr;
     assert_eq!(parse_addr("192.168.1.20").unwrap().to_string(), "192.168.1.20:7878");

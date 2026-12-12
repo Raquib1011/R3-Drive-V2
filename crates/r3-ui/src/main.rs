@@ -4,6 +4,7 @@
 
 mod api;
 mod connect;
+mod mobile;
 mod share;
 mod util;
 
@@ -24,8 +25,8 @@ fn main() {
     leptos::mount::mount_to_body(App);
 }
 
-/// Running as the Android app. The phone is connect-only for now: no
-/// sharing, no title bar, and a touch layout (style.css: `.mobile`).
+/// Running as the Android app: connect only, with its own touch screens
+/// (mobile.rs; style.css: `.m-*`).
 pub fn is_mobile() -> bool {
     web_sys::window()
         .and_then(|w| w.navigator().user_agent().ok())
@@ -35,28 +36,9 @@ pub fn is_mobile() -> bool {
 #[component]
 fn App() -> impl IntoView {
     if is_mobile() {
-        return view! { <MobileApp /> }.into_any();
+        return view! { <mobile::MobileApp /> }.into_any();
     }
     view! { <DesktopApp /> }.into_any()
-}
-
-/// Phone: one screen, Connect.
-#[component]
-fn MobileApp() -> impl IntoView {
-    let tab = RwSignal::new(Tab::Connect);
-    view! {
-        <div class="app mobile">
-            <header class="mobile-bar">
-                <span class="logo">"R3"</span>
-                <span>"R3-Drive"</span>
-            </header>
-            <main>
-                <section class="page active">
-                    <ConnectPage tab=tab />
-                </section>
-            </main>
-        </div>
-    }
 }
 
 #[component]

@@ -45,6 +45,32 @@ pub fn listen<T: DeserializeOwned + 'static>(event: &'static str, mut on_event: 
     });
 }
 
+#[wasm_bindgen]
+extern "C" {
+    // Android's back button (Tauri's app plugin). While this is registered
+    // the app handles back itself instead of closing.
+    #[wasm_bindgen(js_namespace = ["window", "__TAURI__", "app"], js_name = onBackButtonPress, catch)]
+    async fn tauri_on_back(handler: &Closure<dyn FnMut(JsValue)>) -> Result<JsValue, JsValue>;
+}
+
+/// Phone: calls `on_back` for every press of Android's back button.
+pub fn on_back_button(mut on_back: impl FnMut() + 'static) {
+    let handler = Closure::<dyn FnMut(JsValue)>::new(move |_| on_back());
+    spawn_local(async move {
+        let _ = tauri_on_back(&handler).await;
+        handler.forget(); // for the lifetime of the app
+    });
+}
+
+/// Adds or removes a class on <html> (used to see through to the camera
+/// while scanning a QR code).
+pub fn set_root_class(name: &str, on: bool) {
+    if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
+        let list = el.class_list();
+        let _ = if on { list.add_1(name) } else { list.remove_1(name) };
+    }
+}
+
 /// Minimize / toggle_maximize / close for the frameless window.
 pub fn window_action(action: &'static str) {
     #[derive(Serialize)]
@@ -124,7 +150,39 @@ pub struct PathArgs {
     pub path: String,
 }
 
+#[derive(Serialize)]
+pub struct AskArgs {
+    pub ask: bool,
+}
+
+#[derive(Serialize)]
+pub struct QrArgs {
+    pub text: String,
+}
+
+#[derive(Serialize)]
+pub struct ScanArgs {
+    pub windowed: bool,
+    pub formats: Vec<&'static str>,
+}
+
 // ---------- results ----------
+
+#[derive(Deserialize, Clone, Default)]
+pub struct AppInfo {
+    /// Where downloads go, as the phone's Files app shows it.
+    pub downloads_label: String,
+}
+
+#[derive(Deserialize)]
+pub struct CameraPermission {
+    pub camera: String,
+}
+
+#[derive(Deserialize)]
+pub struct Scanned {
+    pub content: String,
+}
 
 #[derive(Deserialize, Clone, Default, PartialEq)]
 pub struct ServerStatus {

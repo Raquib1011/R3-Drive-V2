@@ -129,7 +129,12 @@ pub async fn fetch_fingerprint(addr: SocketAddr) -> Result<Fingerprint> {
     let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(addr))
         .await
         .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
-    let _ = TlsConnector::from(cfg).connect(ServerName::from(addr.ip()), tcp).await;
+    // The certificate is recorded during the handshake; the result doesn't matter.
+    let _ = tokio::time::timeout(
+        CONNECT_TIMEOUT,
+        TlsConnector::from(cfg).connect(ServerName::from(addr.ip()), tcp),
+    )
+    .await;
     let fp = *seen.lock().unwrap_or_else(|e| e.into_inner());
     fp.ok_or_else(|| protocol("server did not present a certificate"))
 }
