@@ -3,9 +3,13 @@
     <uses-permission android:name="android.permission.INTERNET" />
     <!-- Android 17+: needed to reach PCs on the same Wi-Fi at all (connections
          time out without it). The app asks for it the first time it looks
-         for PCs. The camera permission comes from the QR scanner plugin and
-         is asked for only when "Scan QR code" is tapped. -->
+         for PCs. -->
     <uses-permission android:name="android.permission.ACCESS_LOCAL_NETWORK" />
+    <!-- Reading a PC's QR code. Asked for only when "Scan QR code" is tapped;
+         pictures never leave the phone. Phones without a camera still get
+         the app (they find PCs nearby instead). -->
+    <uses-permission android:name="android.permission.CAMERA" />
+    <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
@@ -32,11 +36,28 @@
             </intent-filter>
         </activity>
 
-        <!-- Lets Google Play services fetch the QR reader early instead of
-             on the first scan. -->
-        <meta-data
-            android:name="com.google.mlkit.vision.DEPENDENCIES"
-            android:value="barcode" />
+        <!-- QR scanner (CameraX + ZXing). Only this app can open it. -->
+        <activity
+            android:name=".ScanActivity"
+            android:exported="false"
+            android:theme="@style/Theme.r3_fullscreen" />
+
+        <!-- The app's own player (Media3 + FFmpeg audio). Only this app can
+             open it, and it runs in its own process: if a broken or hostile
+             file crashed a decoder, it would take down only the player,
+             never the process that holds the logins. Rotating doesn't
+             restart playback. -->
+        <activity
+            android:name=".PlayerActivity"
+            android:exported="false"
+            android:process=":player"
+            android:theme="@style/Theme.r3_fullscreen"
+            android:configChanges="orientation|screenSize|screenLayout|smallestScreenSize|keyboard|keyboardHidden|navigation|uiMode|density" />
+        <!-- Bound by the player while it plays, so Android keeps the main
+             process (which streams the file to it) running. -->
+        <service
+            android:name=".StreamService"
+            android:exported="false" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

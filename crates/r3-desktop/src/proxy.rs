@@ -7,12 +7,22 @@
 //!
 //! Every stream link is for one file: `/v/<random token>/<file name>`. The
 //! token is unguessable and names exactly one file of one logged-in folder,
-//! so a link handed to another app (VLC on the phone, say) opens that file
-//! and nothing else. Links stop working when the folder is left.
+//! so a link handed to a player opens that file and nothing else. Links stop
+//! working when the folder is left.
+//!
+//! Each seek is a new request. Players don't always close the one they
+//! abandoned, and each open one holds a connection to the PC, which allows
+//! a device only so many. So only the newest few streams per link (and in
+//! all) stay open; older ones are closed.
 
 use std::{
     collections::HashMap,
-    sync::{Arc, Mutex},
+    pin::Pin,
+    sync::{
+        atomic::{AtomicU64, Ordering},
+        Arc, Mutex,
+    },
+    task::{Context, Poll},
     time::{Duration, Instant},
 };
 
@@ -25,7 +35,8 @@ use axum::{
     Router,
 };
 use base64::{engine::general_purpose::URL_SAFE_NO_PAD, Engine};
-use r3_core::client::{Client, Session};
+use hyper::body::{Bytes, Frame, Incoming, SizeHint};
+use r3_core::client::{Client, Closer, Session};
 
 pub struct Conn {
     pub client: Client,
@@ -38,6 +49,68 @@ pub type Conns = Arc<Mutex<HashMap<u64, Arc<Conn>>>>;
 const MAX_GRANTS: usize = 256;
 /// Same as the server's session length: after that the link is useless anyway.
 const GRANT_TTL: Duration = Duration::from_secs(12 * 60 * 60);
+/// Open streams kept per link: the one playing plus a couple a player may
+/// still be switching from. Older ones are closed.
+const MAX_STREAMS_PER_LINK: usize = 3;
+/// Open streams kept in all. Well under the PC's 64 connections per device,
+/// leaving room for listing folders and downloads.
+const MAX_STREAMS: usize = 16;
+
+/// A response being streamed to a player, oldest first in `Streams`.
+struct OpenStream {
+    id: u64,
+    token: String,
+    closer: Closer,
+}
+
+type Streams = Arc<Mutex<Vec<OpenStream>>>;
+
+/// Adds a stream and closes the oldest ones beyond the limits.
+fn admit(streams: &Streams, stream: OpenStream) {
+    let mut open = lock(streams);
+    let token = stream.token.clone();
+    open.push(stream);
+    while open.iter().filter(|s| s.token == token).count() > MAX_STREAMS_PER_LINK {
+        let Some(i) = open.iter().position(|s| s.token == token) else { break };
+        open.remove(i).closer.close();
+    }
+    while open.len() > MAX_STREAMS {
+        open.remove(0).closer.close();
+    }
+}
+
+/// The body sent to the player. When it is dropped (finished, or the player
+/// hung up) its stream is removed and the connection to the PC closed.
+struct TrackedBody {
+    inner: Incoming,
+    id: u64,
+    streams: Streams,
+    closer: Closer,
+}
+
+impl hyper::body::Body for TrackedBody {
+    type Data = Bytes;
+    type Error = hyper::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, hyper::Error>>> {
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
+}
+
+impl Drop for TrackedBody {
+    fn drop(&mut self) {
+        lock(&self.streams).retain(|s| s.id != self.id);
+        self.closer.close();
+    }
+}
 
 struct Grant {
     conn: u64,
@@ -100,13 +173,20 @@ fn percent_encode(s: &str) -> String {
 struct ProxyState {
     conns: Conns,
     grants: Grants,
+    streams: Streams,
+    next_stream: Arc<AtomicU64>,
 }
 
 pub async fn start(conns: Conns) -> std::io::Result<Proxy> {
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await?;
     let port = listener.local_addr()?.port();
     let grants: Grants = Arc::new(Mutex::new(HashMap::new()));
-    let state = ProxyState { conns, grants: grants.clone() };
+    let state = ProxyState {
+        conns,
+        grants: grants.clone(),
+        streams: Arc::new(Mutex::new(Vec::new())),
+        next_stream: Arc::new(AtomicU64::new(1)),
+    };
     let app = Router::new().route("/v/{token}/{name}", get(forward)).with_state(state);
     tauri::async_runtime::spawn(async move {
         let _ = axum::serve(listener, app).await;
@@ -128,9 +208,12 @@ async fn forward(
         return StatusCode::NOT_FOUND.into_response();
     };
     let range = headers.get(header::RANGE).and_then(|v| v.to_str().ok());
-    match c.client.fetch(&c.session, &path, range).await {
-        Ok(res) => {
+    match c.client.fetch_with_closer(&c.session, &path, range).await {
+        Ok((res, closer)) => {
+            let id = st.next_stream.fetch_add(1, Ordering::Relaxed);
+            admit(&st.streams, OpenStream { id, token: token.clone(), closer: closer.clone() });
             let (parts, body) = res.into_parts();
+            let body = TrackedBody { inner: body, id, streams: st.streams.clone(), closer };
             let mut out = Response::builder().status(parts.status);
             for h in [
                 header::CONTENT_TYPE,
@@ -194,5 +277,32 @@ mod tests {
             p.url(1, &format!("f{i}.mp4")).unwrap();
         }
         assert_eq!(lock(&p.grants).len(), MAX_GRANTS);
+    }
+
+    #[test]
+    fn only_the_newest_streams_stay_open() {
+        tauri::async_runtime::block_on(async {
+            let streams: Streams = Arc::new(Mutex::new(Vec::new()));
+            let mut tasks = Vec::new();
+            let mut add = |id: u64, token: &str| {
+                let t = tokio::spawn(std::future::pending::<()>());
+                let closer = Closer::from_abort_handle(t.abort_handle());
+                tasks.push(t);
+                admit(&streams, OpenStream { id, token: token.into(), closer });
+            };
+            for id in 0..5 {
+                add(id, "a");
+            }
+            let ids = |s: &Streams| lock(s).iter().map(|o| o.id).collect::<Vec<_>>();
+            assert_eq!(ids(&streams), [2, 3, 4]);
+            for id in 5..30 {
+                add(id, &format!("t{id}"));
+            }
+            assert_eq!(lock(&streams).len(), MAX_STREAMS);
+            assert_eq!(ids(&streams)[0], 30 - MAX_STREAMS as u64);
+            tokio::task::yield_now().await;
+            let closed = tasks.iter().filter(|t| t.is_finished()).count();
+            assert_eq!(closed, 30 - MAX_STREAMS);
+        });
     }
 }

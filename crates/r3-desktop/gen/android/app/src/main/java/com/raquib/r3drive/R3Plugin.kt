@@ -6,7 +6,9 @@ import android.content.Intent
 import android.net.Uri
 import android.os.Build
 import android.provider.Settings
+import androidx.activity.result.ActivityResult
 import app.tauri.PermissionState
+import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
 import app.tauri.annotation.InvokeArg
 import app.tauri.annotation.Permission
@@ -27,6 +29,12 @@ private const val ALIAS = "localNetwork"
 class OpenMediaArgs {
   var url: String = ""
   var mime: String = "video/*"
+  var title: String = ""
+}
+
+@InvokeArg
+class PlayMediaArgs {
+  var url: String = ""
   var title: String = ""
 }
 
@@ -75,7 +83,43 @@ class R3Plugin(private val activity: Activity) : Plugin(activity) {
   }
 
   /**
-   * Hands a stream link to a video app (VLC and the like), letting the
+   * Opens the camera to read the QR code on a sharing PC (ScanActivity).
+   * Resolves with { content } when a code was read, { blocked: true } when
+   * the camera permission is turned off, or {} when the person cancelled.
+   */
+  @Command
+  fun scanQr(invoke: Invoke) {
+    startActivityForResult(invoke, Intent(activity, ScanActivity::class.java), "scanFinished")
+  }
+
+  @ActivityCallback
+  fun scanFinished(invoke: Invoke, result: ActivityResult) {
+    val out = JSObject()
+    when (result.resultCode) {
+      Activity.RESULT_OK -> out.put("content", result.data?.getStringExtra(ScanActivity.EXTRA_TEXT) ?: "")
+      ScanActivity.RESULT_CAMERA_BLOCKED -> out.put("blocked", true)
+      ScanActivity.RESULT_CAMERA_ERROR ->
+        return invoke.reject(result.data?.getStringExtra(ScanActivity.EXTRA_ERROR) ?: "The camera couldn't start.")
+    }
+    invoke.resolve(out)
+  }
+
+  /** Plays a stream link in the app's own player (PlayerActivity). */
+  @Command
+  fun playMedia(invoke: Invoke) {
+    val args = invoke.parseArgs(PlayMediaArgs::class.java)
+    if (!PlayerActivity.isStreamLink(Uri.parse(args.url))) {
+      return invoke.reject("Not a stream link.")
+    }
+    val intent = Intent(activity, PlayerActivity::class.java)
+      .putExtra(PlayerActivity.EXTRA_URL, args.url)
+      .putExtra(PlayerActivity.EXTRA_TITLE, args.title.take(200))
+    activity.startActivity(intent)
+    invoke.resolve()
+  }
+
+  /**
+   * Hands a stream link to another app (VLC and the like), letting the
    * person choose which. Only links to the app's own streaming proxy on this
    * phone are accepted; each names one file behind a random token.
    */
@@ -83,13 +127,13 @@ class R3Plugin(private val activity: Activity) : Plugin(activity) {
   fun openMedia(invoke: Invoke) {
     val args = invoke.parseArgs(OpenMediaArgs::class.java)
     val uri = Uri.parse(args.url)
-    if (uri.scheme != "http" || uri.host != "127.0.0.1") {
+    if (!PlayerActivity.isStreamLink(uri)) {
       return invoke.reject("Not a stream link.")
     }
     val mime = if (Regex("^(video|audio)/[a-z0-9.+*-]+$").matches(args.mime)) args.mime else "video/*"
     val view = Intent(Intent.ACTION_VIEW)
       .setDataAndType(uri, mime)
-      .putExtra("title", args.title)
+      .putExtra("title", args.title.take(200))
     val chooser = Intent.createChooser(view, "Play with").addFlags(Intent.FLAG_ACTIVITY_NEW_TASK)
     try {
       activity.startActivity(chooser)

@@ -71,12 +71,14 @@ With USB debugging on, `adb install -r dist\R3-Drive.apk` does the same from the
 
 1. On the PC: start R3-Drive, add a folder with a password on the *Share* tab, and press *Start sharing*. That PC needs `Allow-LAN-Access.cmd` run once (see above).
 2. Connect the phone to the same Wi-Fi (not a guest network) and open R3-Drive. On Android 17 and newer it first asks to allow *Nearby devices*: tap *Allow*. Without it Android blocks the app from the Wi-Fi and every PC times out. If it was refused, the app offers *Open settings* (Permissions → Nearby devices).
-3. Tap *Scan QR code* and point the camera at the QR code on the PC's *Share* tab. That's all the checking needed: the code carries the PC's addresses and certificate fingerprint (never a password), and the app connects only if the PC shows exactly that certificate. Or tap the PC under *PCs nearby*; the first time, the app asks you to scan its code or compare the fingerprint grid by eye. *Type the PC's address instead* works too.
+3. Tap *Scan QR code* (Android asks for the camera the first time) and point the camera at the QR code on the PC's *Share* tab. The code is read on the phone; pictures never leave it. That's all the checking needed: the code carries the PC's addresses and certificate fingerprint (never a password), and the app connects only if the PC shows exactly that certificate. Or tap the PC under *PCs nearby*; the first time, the app asks you to scan its code or compare the fingerprint grid by eye. *Type the PC's address instead* works too.
 4. The PC's shared folders are listed (one QR code per PC, whatever it shares). Tap a folder, enter its password (told in person) and tap *Open*.
-5. Tap a file: *Play* streams it in the app (MP4, WebM, MP3, ...), *Play in a video app* hands it to VLC or another player for MKV, AVI and the rest, *Download* saves it. Android's back button goes back a step.
+5. Tap a file: *Play* streams it in the app's own player, *Open in another app* hands it to VLC or another player, *Download* saves it. Android's back button goes back a step.
 6. Downloads go to *Internal storage › Download › R3-Drive* (the phone's own storage, no memory card needed; on Android 10 and older, the app's own folder). The downloads button at the top right shows progress.
 
-**Streaming to other apps:** the phone app streams through a small server inside itself that only listens on the phone (127.0.0.1). Each *Play* gets its own random link that opens that one file and stops working when you leave the folder. VLC for Android (free on the Play Store) plays almost any format.
+**The player:** built on Google's Media3 ExoPlayer. It reads MP4, MKV, WebM, AVI, MOV, TS and the usual audio files; the phone's hardware decodes the picture (H.264, H.265/HEVC, VP9, and AV1 where the phone has it). Sound the phone can't decode itself, such as Dolby (AC-3, E-AC-3), DTS and TrueHD in films, goes to an FFmpeg audio decoder bundled with the app, so MKV films play with sound. Seek with the bar or the 10-second buttons; the gear button picks the audio track and speed, the CC button subtitles (SRT, ASS/SSA, PGS in MKV). Wide videos turn the screen sideways. If a file still won't play, *Open in another app* is there for it.
+
+**Streaming:** the phone app streams through a small server inside itself that only listens on the phone (127.0.0.1). Each *Play* gets its own random link that opens that one file and stops working when you leave the folder. Each seek is a new request to the PC; only the newest few stay open, so jumping around a film many times never runs into the PC's limit of connections per device. The player runs in its own Android process, away from the one that holds your logins, and opens nothing but these links.
 
 ## Command line
 
@@ -127,7 +129,16 @@ Send the token as `Authorization: Bearer <token>`, or `?token=<token>` for media
 - **Discovery** (UDP port 7879) only announces port, fingerprint and share names. It's a hint: you still compare the fingerprint before trusting.
 - **Portable:** everything the app writes goes next to the executable (`r3-data\` for the certificate, key and trusted servers, `r3-downloads\` for downloads). It never uses AppData, temp folders or the C: drive.
 - **Passwords are never sent automatically.** The sharer tells people in person. QR codes and discovery carry only the addresses and certificate fingerprint. Scanning the QR code trusts the PC only if its certificate matches the code.
+- **Phone app:** the web page inside the app can't use the camera or other Android features itself. It asks the app's Rust side, which opens the scanner (and gets back only the QR code's text, still to be checked) or the player. The scanner and the player are private screens other apps can't open. The player plays only the app's own `127.0.0.1` stream links, runs in a separate process (a crash or a hostile file in a decoder can't reach the logins), and its FFmpeg build has audio decoders only. Android backups of the app's data are off.
 - **The password never crosses the network, not even hashed.** The server keeps only `Argon2id(password, salt)`. Client and server prove they know it with SPAKE2, so an eavesdropper or a fake server can't test guesses offline.
 - **Certificate pinning.** Clients trust a server only by its certificate fingerprint, checked by eye once with `r3 trust`. The login is also bound to that fingerprint, so a man-in-the-middle fails even if the check was skipped.
 - **Sessions** are random 256-bit tokens, valid for 12 hours, only for the share and the device that logged in.
 - **Wrong passwords:** after 5 failed attempts that device is locked out for 5 minutes; each later lockout lasts 10 minutes. Never permanent: a correct password, or an hour without failures, clears the record.
+
+## Third-party software in the phone app
+
+Besides the Rust crates (see `Cargo.lock`), the Android app includes:
+
+- [Media3](https://developer.android.com/media/media3) (ExoPlayer, UI) and [CameraX](https://developer.android.com/media/camera/camerax), from Google, Apache-2.0.
+- [ZXing](https://github.com/zxing/zxing) core (QR code reader), Apache-2.0.
+- [media3-ffmpeg-decoder](https://github.com/putdotio/media3-ffmpeg-decoder) by put.io: Media3's FFmpeg audio module (Apache-2.0) built with [FFmpeg](https://ffmpeg.org), which is licensed under the LGPL 2.1 or later; this build has no GPL or non-free parts. The FFmpeg source it was built from is published next to it on Maven Central as `io.put:media3-ffmpeg-decoder:<version>`, file `media3-ffmpeg-decoder-<version>-ffmpeg-source.tar.xz`; the version used is in `crates/r3-desktop/gen/android/app/build.gradle.kts`. FFmpeg's licence text and build details are inside the APK under `META-INF/media3-ffmpeg-decoder/`.

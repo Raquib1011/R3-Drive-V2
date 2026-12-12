@@ -3,7 +3,9 @@
 //! everything that touches the network or the disk happens here, through
 //! r3-core.
 
-mod proxy;
+// Public only so tests/stream_tests.rs can drive it like a video player.
+#[doc(hidden)]
+pub mod proxy;
 
 /// The app's own Kotlin helper on Android (gen/android/app/src/main/java/
 /// com/raquib/r3drive/R3Plugin.kt): local network permission, handing a
@@ -534,8 +536,70 @@ fn media_type(path: &str) -> &'static str {
     }
 }
 
-/// Phone: plays a file in a video app (VLC etc.), which handles far more
-/// formats (MKV, AVI, ...) than the built-in player.
+/// A file's name, for a player's title.
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+fn file_title(path: &str) -> String {
+    path.rsplit(['/', '\\']).find(|s| !s.is_empty()).unwrap_or_default().chars().take(200).collect()
+}
+
+/// Phone: plays a file in the app's own player (Media3, with FFmpeg for
+/// Dolby and DTS sound), through a stream link for that one file.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn play_native(
+    st: State<'_, Backend>,
+    native: State<'_, android::Native>,
+    conn_id: u64,
+    path: String,
+) -> CmdResult<()> {
+    conn(&st, conn_id)?;
+    let url = st.proxy.url(conn_id, &path).map_err(err)?;
+    let args = serde_json::json!({ "url": url, "title": file_title(&path) });
+    native.call::<serde_json::Value>("playMedia", args).await.map(|_| ())
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn play_native(conn_id: u64, path: String) -> CmdResult<()> {
+    let _ = (conn_id, path);
+    Err("The built-in player is part of the phone app.".into())
+}
+
+#[cfg_attr(not(target_os = "android"), allow(dead_code))]
+#[derive(Debug, Default, Deserialize)]
+struct ScanReply {
+    #[serde(default)]
+    content: Option<String>,
+    #[serde(default)]
+    blocked: bool,
+}
+
+/// What the phone's QR scanner came back with.
+#[derive(Debug, Default, Serialize)]
+struct Scan {
+    /// The code's text, when one was read (still to be checked by connect_qr).
+    text: Option<String>,
+    /// The camera permission is off; only the app's Settings page can turn it on.
+    camera_blocked: bool,
+}
+
+/// Phone: opens the camera to read a sharing PC's QR code. Nothing is
+/// trusted here: the text goes to `connect_qr`, which checks it.
+#[cfg(target_os = "android")]
+#[tauri::command]
+async fn scan_qr(native: State<'_, android::Native>) -> CmdResult<Scan> {
+    let r: ScanReply = native.call("scanQr", serde_json::json!({})).await?;
+    Ok(Scan { text: r.content.filter(|t| !t.is_empty() && t.len() <= 1024), camera_blocked: r.blocked })
+}
+
+#[cfg(not(target_os = "android"))]
+#[tauri::command]
+async fn scan_qr() -> CmdResult<Scan> {
+    Err("Scanning QR codes is part of the phone app.".into())
+}
+
+/// Phone: plays a file in another app (VLC etc.), for the odd file the
+/// built-in player can't handle.
 #[cfg(target_os = "android")]
 #[tauri::command]
 async fn open_in_app(
@@ -546,8 +610,7 @@ async fn open_in_app(
 ) -> CmdResult<()> {
     conn(&st, conn_id)?;
     let url = st.proxy.url(conn_id, &path).map_err(err)?;
-    let title = path.rsplit('/').next().unwrap_or_default().to_string();
-    let args = serde_json::json!({ "url": url, "mime": media_type(&path), "title": title });
+    let args = serde_json::json!({ "url": url, "mime": media_type(&path), "title": file_title(&path) });
     native.call::<serde_json::Value>("openMedia", args).await.map(|_| ())
 }
 
@@ -673,9 +736,7 @@ pub fn run() {
     let conns: Conns = Arc::new(Mutex::new(HashMap::new()));
 
     let builder = tauri::Builder::default();
-    // Phone: camera QR scanner, and the app's own Android helper.
-    #[cfg(mobile)]
-    let builder = builder.plugin(tauri_plugin_barcode_scanner::init());
+    // Phone: the app's own Android helper (QR scanner, player, permissions).
     #[cfg(target_os = "android")]
     let builder = builder.plugin(android::init());
 
@@ -726,6 +787,8 @@ pub fn run() {
             logout,
             download,
             stream_url,
+            play_native,
+            scan_qr,
             open_in_app,
             local_network,
             open_app_settings,
@@ -740,6 +803,14 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn players_are_told_just_the_file_name() {
+        assert_eq!(file_title("Movies/Big Film.mkv"), "Big Film.mkv");
+        assert_eq!(file_title("Big Film.mkv"), "Big Film.mkv");
+        assert_eq!(file_title("a\\b.mp4"), "b.mp4");
+        assert_eq!(file_title(&"x".repeat(500)).len(), 200);
+    }
 
     #[test]
     fn phone_storage_is_called_internal_storage() {

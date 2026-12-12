@@ -62,15 +62,6 @@ pub fn on_back_button(mut on_back: impl FnMut() + 'static) {
     });
 }
 
-/// Adds or removes a class on <html> (used to see through to the camera
-/// while scanning a QR code).
-pub fn set_root_class(name: &str, on: bool) {
-    if let Some(el) = web_sys::window().and_then(|w| w.document()).and_then(|d| d.document_element()) {
-        let list = el.class_list();
-        let _ = if on { list.add_1(name) } else { list.remove_1(name) };
-    }
-}
-
 /// Minimize / toggle_maximize / close for the frameless window.
 pub fn window_action(action: &'static str) {
     #[derive(Serialize)]
@@ -160,12 +151,6 @@ pub struct QrArgs {
     pub text: String,
 }
 
-#[derive(Serialize)]
-pub struct ScanArgs {
-    pub windowed: bool,
-    pub formats: Vec<&'static str>,
-}
-
 // ---------- results ----------
 
 #[derive(Deserialize, Clone, Default)]
@@ -174,14 +159,11 @@ pub struct AppInfo {
     pub downloads_label: String,
 }
 
+/// What the phone's QR scanner came back with (none of it trusted yet).
 #[derive(Deserialize)]
-pub struct CameraPermission {
-    pub camera: String,
-}
-
-#[derive(Deserialize)]
-pub struct Scanned {
-    pub content: String,
+pub struct Scan {
+    pub text: Option<String>,
+    pub camera_blocked: bool,
 }
 
 #[derive(Deserialize, Clone, Default, PartialEq)]

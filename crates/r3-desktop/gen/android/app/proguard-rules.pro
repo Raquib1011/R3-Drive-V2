@@ -19,3 +19,6 @@
 # If you keep the line number information, uncomment this to
 # hide the original source file name.
 #-renamesourcefileattribute SourceFile
+# R3-Drive: Media3 creates the FFmpeg audio renderer by name, and the decoder
+# calls into its native library: keep both intact in release builds.
+-keep class androidx.media3.decoder.ffmpeg.** { *; }

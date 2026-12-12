@@ -4,4 +4,9 @@
         <item name="android:windowBackground">@color/r3_bg</item>
         <item name="android:colorBackground">@color/r3_bg</item>
     </style>
+    <!-- The QR scanner and the player: black behind the camera picture and the video. -->
+    <style name="Theme.r3_fullscreen" parent="Theme.r3_desktop">
+        <item name="android:windowBackground">@android:color/black</item>
+        <item name="android:colorBackground">@android:color/black</item>
+    </style>
 </resources>

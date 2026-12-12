@@ -40,7 +40,8 @@ android {
     defaultConfig {
         manifestPlaceholders["usesCleartextTraffic"] = "false"
         applicationId = "com.raquib.r3drive"
-        minSdk = 24
+        // 26 (Android 8.0): needed by the FFmpeg audio decoder of the player.
+        minSdk = 26
         targetSdk = 37
         versionCode = tauriProperties.getProperty("tauri.android.versionCode", "1").toInt()
         versionName = tauriProperties.getProperty("tauri.android.versionName", "1.0")
@@ -72,8 +73,8 @@ android {
         }
     }
     compileOptions {
-        sourceCompatibility = JavaVersion.VERSION_1_8
-        targetCompatibility = JavaVersion.VERSION_1_8
+        sourceCompatibility = JavaVersion.VERSION_17
+        targetCompatibility = JavaVersion.VERSION_17
     }
     buildFeatures {
         buildConfig = true
@@ -82,7 +83,7 @@ android {
 
 kotlin {
     compilerOptions {
-        jvmTarget = JvmTarget.JVM_1_8
+        jvmTarget = JvmTarget.JVM_17
     }
 }
 
@@ -96,6 +97,23 @@ dependencies {
     implementation("androidx.activity:activity-ktx:1.10.1")
     implementation("com.google.android.material:material:1.12.0")
     implementation("androidx.lifecycle:lifecycle-process:2.10.0")
+    // R3-Drive: the app's own video player (PlayerActivity). Media3 is
+    // Google's player library (Apache-2.0). The FFmpeg audio decoder is
+    // Media3's FFmpeg module as built and signed by put.io (Apache-2.0, with
+    // an LGPL-2.1-or-later FFmpeg: no GPL or non-free parts; its source is
+    // published next to it on Maven Central). Keep both on the same Media3
+    // version.
+    val media3 = "1.11.1"
+    implementation("androidx.media3:media3-exoplayer:$media3")
+    implementation("androidx.media3:media3-ui:$media3")
+    implementation("io.put:media3-ffmpeg-decoder:$media3+2")
+    // R3-Drive: the QR scanner (ScanActivity). CameraX shows the camera,
+    // ZXing reads the code, all on the phone (both Apache-2.0).
+    val camerax = "1.7.0"
+    implementation("androidx.camera:camera-camera2:$camerax")
+    implementation("androidx.camera:camera-lifecycle:$camerax")
+    implementation("androidx.camera:camera-view:$camerax")
+    implementation("com.google.zxing:core:3.5.4")
     testImplementation("junit:junit:4.13.2")
     androidTestImplementation("androidx.test.ext:junit:1.1.4")
     androidTestImplementation("androidx.test.espresso:espresso-core:3.5.0")

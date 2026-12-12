@@ -74,6 +74,32 @@ pub struct Client {
 }
 
 const CONNECT_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long a server may take to start answering a request (login runs the
+/// deliberately slow Argon2 there, so this is generous).
+const RESPONSE_TIMEOUT: Duration = Duration::from_secs(30);
+
+fn timed_out() -> ClientError {
+    ClientError::Io(std::io::Error::from(std::io::ErrorKind::TimedOut))
+}
+
+/// Closes the connection a response arrives on. Dropping the response body
+/// does that too, but only once someone polls it: a stream that a video
+/// player stopped reading would otherwise keep a connection to the server
+/// open (and the server allows each device only so many).
+#[derive(Debug, Clone)]
+pub struct Closer(tokio::task::AbortHandle);
+
+impl Closer {
+    /// Closes by aborting that task (it owns the connection).
+    pub fn from_abort_handle(task: tokio::task::AbortHandle) -> Self {
+        Self(task)
+    }
+
+    pub fn close(&self) {
+        self.0.abort();
+    }
+}
+
 /// Largest reply read into memory (a folder listing, an error message), so a
 /// misbehaving server can't make the app run out of memory. File downloads
 /// are streamed to disk and not limited by this.
@@ -157,14 +183,24 @@ impl Client {
         extra: &[(header::HeaderName, String)],
         body: Option<Vec<u8>>,
     ) -> Result<hyper::Response<hyper::body::Incoming>> {
+        Ok(self.send_with_closer(method, path, token, extra, body).await?.0)
+    }
+
+    async fn send_with_closer(
+        &self,
+        method: Method,
+        path: &str,
+        token: Option<&str>,
+        extra: &[(header::HeaderName, String)],
+        body: Option<Vec<u8>>,
+    ) -> Result<(hyper::Response<hyper::body::Incoming>, Closer)> {
         let tcp = tokio::time::timeout(CONNECT_TIMEOUT, TcpStream::connect(self.addr))
             .await
-            .map_err(|_| std::io::Error::from(std::io::ErrorKind::TimedOut))??;
+            .map_err(|_| timed_out())??;
         tcp.set_nodelay(true)?;
-        let tls = self
-            .connector
-            .connect(ServerName::from(self.addr.ip()), tcp)
+        let tls = tokio::time::timeout(CONNECT_TIMEOUT, self.connector.connect(ServerName::from(self.addr.ip()), tcp))
             .await
+            .map_err(|_| timed_out())?
             .map_err(|e| {
                 let seen = *self.seen.lock().unwrap_or_else(|p| p.into_inner());
                 match seen {
@@ -173,9 +209,10 @@ impl Client {
                 }
             })?;
         let (mut sender, conn) = hyper::client::conn::http1::handshake(TokioIo::new(tls)).await?;
-        tokio::spawn(async move {
+        let task = tokio::spawn(async move {
             let _ = conn.await;
         });
+        let closer = Closer::from_abort_handle(task.abort_handle());
 
         let mut b = Request::builder()
             .method(method)
@@ -191,7 +228,17 @@ impl Client {
             b = b.header(header::CONTENT_TYPE, "application/json");
         }
         let req = b.body(Full::new(Bytes::from(body.unwrap_or_default()))).map_err(protocol)?;
-        Ok(sender.send_request(req).await?)
+        match tokio::time::timeout(RESPONSE_TIMEOUT, sender.send_request(req)).await {
+            Ok(Ok(res)) => Ok((res, closer)),
+            Ok(Err(e)) => {
+                closer.close();
+                Err(e.into())
+            }
+            Err(_) => {
+                closer.close();
+                Err(timed_out())
+            }
+        }
     }
 
     async fn read_json<T: DeserializeOwned>(res: hyper::Response<hyper::body::Incoming>) -> Result<T> {
@@ -279,9 +326,20 @@ impl Client {
         remote: &str,
         range: Option<&str>,
     ) -> Result<hyper::Response<hyper::body::Incoming>> {
+        Ok(self.fetch_with_closer(session, remote, range).await?.0)
+    }
+
+    /// Like `fetch`, plus a `Closer` that ends the connection on demand
+    /// (the streaming proxy closes streams a player has abandoned).
+    pub async fn fetch_with_closer(
+        &self,
+        session: &Session,
+        remote: &str,
+        range: Option<&str>,
+    ) -> Result<(hyper::Response<hyper::body::Incoming>, Closer)> {
         let uri = format!("/api/shares/{}/file/{}", session.share_id, encode_path(remote));
         let extra: Vec<_> = range.map(|r| (header::RANGE, r.to_string())).into_iter().collect();
-        self.send(Method::GET, &uri, Some(&session.token), &extra, None).await
+        self.send_with_closer(Method::GET, &uri, Some(&session.token), &extra, None).await
     }
 
     /// Downloads `remote` to `dest`, which must not exist yet (pick it with

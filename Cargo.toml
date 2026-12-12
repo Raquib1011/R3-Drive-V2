@@ -3,7 +3,7 @@ resolver = "2"
 members = ["crates/r3-core", "crates/r3-cli", "crates/r3-desktop", "crates/r3-ui"]
 
 [workspace.package]
-version = "0.2.0"
+version = "0.3.0"
 edition = "2021"
 
 # Password hashing and the PAKE are far too slow unoptimized; optimize just

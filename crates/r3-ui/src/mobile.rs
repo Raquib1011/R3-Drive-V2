@@ -4,9 +4,11 @@
 //!   Home (scan the PC's QR code, or tap a PC found nearby)
 //!     → the PC's shared folders → password → files
 //!
-//! Tapping a file offers Play, Play in a video app (VLC and the like, for
-//! MKV and friends) and Download. Android's back button walks back through
-//! the same steps and leaves the app from Home.
+//! Tapping a file offers Play (the app's own player, which also handles MKV
+//! with Dolby or DTS sound), Open in another app and Download. Scanning and
+//! playing happen in native Android screens (src/lib.rs → R3Plugin.kt).
+//! Android's back button walks back through the same steps and leaves the
+//! app from Home.
 
 use std::time::Duration;
 
@@ -14,8 +16,8 @@ use leptos::{html, prelude::*, task::spawn_local};
 
 use crate::{
     api::{
-        self, call, AddrArgs, AppInfo, AskArgs, CameraPermission, ConnArgs, ConnPathArgs, DownloadArgs, Entry,
-        FoundServer, LoginArgs, NoArgs, Probe, Progress, QrArgs, ScanArgs, Scanned, ShareInfo, TrustArgs,
+        self, call, AddrArgs, AppInfo, AskArgs, ConnArgs, ConnPathArgs, DownloadArgs, Entry, FoundServer,
+        LoginArgs, NoArgs, Probe, Progress, QrArgs, Scan, ShareInfo, TrustArgs,
     },
     connect::{apply_progress, file_icon, is_media, DlState, Download},
     util::{human, icons, Fingerprint, Icon},
@@ -33,15 +35,6 @@ struct FileRef {
     path: String,
     name: String,
     size: u64,
-}
-
-/// Formats the phone's built-in player handles. Everything else (MKV, AVI,
-/// ...) goes to a video app first.
-fn plays_here(name: &str) -> bool {
-    let n = name.to_lowercase();
-    [".mp4", ".m4v", ".webm", ".mov", ".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac"]
-        .iter()
-        .any(|e| n.ends_with(e))
 }
 
 /// "Can't reach …: timed out" means the phone never got through to the PC.
@@ -64,7 +57,6 @@ struct M {
     notice: RwSignal<String>,
     camera_blocked: RwSignal<bool>,
     busy: RwSignal<Option<String>>,
-    scanning: RwSignal<bool>,
     addr: RwSignal<String>,
     shares: RwSignal<Vec<ShareInfo>>,
     trust: RwSignal<Option<Probe>>,
@@ -77,7 +69,6 @@ struct M {
     entries: RwSignal<Vec<Entry>>,
     loading: RwSignal<bool>,
     sheet: RwSignal<Option<FileRef>>,
-    player: RwSignal<Option<(FileRef, String)>>,
     downloads: RwSignal<Vec<Download>>,
     show_downloads: RwSignal<bool>,
     saved_in: RwSignal<String>,
@@ -97,7 +88,6 @@ impl M {
             notice: RwSignal::new(String::new()),
             camera_blocked: RwSignal::new(false),
             busy: RwSignal::new(None),
-            scanning: RwSignal::new(false),
             addr: RwSignal::new(String::new()),
             shares: RwSignal::new(Vec::new()),
             trust: RwSignal::new(None),
@@ -110,7 +100,6 @@ impl M {
             entries: RwSignal::new(Vec::new()),
             loading: RwSignal::new(false),
             sheet: RwSignal::new(None),
-            player: RwSignal::new(None),
             downloads: RwSignal::new(Vec::new()),
             show_downloads: RwSignal::new(false),
             saved_in: RwSignal::new(String::new()),
@@ -248,45 +237,23 @@ impl M {
 
     // ---------- QR code ----------
 
-    fn set_scanning(self, on: bool) {
-        self.scanning.set(on);
-        api::set_root_class("scanning", on);
-    }
-
+    /// Opens the camera screen; Android asks for the camera the first time.
     fn scan(self) {
         self.notice.set(String::new());
         self.camera_blocked.set(false);
         spawn_local(async move {
-            match call::<CameraPermission>("plugin:barcode-scanner|request_permissions", NoArgs {}).await {
-                Ok(p) if p.camera == "granted" => {}
-                Ok(_) => {
-                    self.notice.set("R3-Drive needs the camera to read the QR code. If Android doesn't ask, allow Camera in Settings.".into());
+            match call::<Scan>("scan_qr", NoArgs {}).await {
+                Ok(Scan { text: Some(text), .. }) => self.connect_qr(text),
+                Ok(Scan { camera_blocked: true, .. }) => {
+                    self.notice.set(
+                        "R3-Drive needs the camera to read the QR code. Turn on Camera in the app's settings."
+                            .into(),
+                    );
                     self.camera_blocked.set(true);
-                    return;
                 }
-                Err(e) => {
-                    self.notice.set(e);
-                    return;
-                }
-            }
-            self.set_scanning(true);
-            let result = call::<Scanned>(
-                "plugin:barcode-scanner|scan",
-                ScanArgs { windowed: true, formats: vec!["QR_CODE"] },
-            )
-            .await;
-            self.set_scanning(false);
-            match result {
-                Ok(s) => self.connect_qr(s.content),
-                Err(e) if e.to_lowercase().contains("cancel") => {}
+                Ok(_) => {} // cancelled
                 Err(e) => self.notice.set(e),
             }
-        });
-    }
-
-    fn cancel_scan(self) {
-        spawn_local(async move {
-            let _ = call::<()>("plugin:barcode-scanner|cancel", NoArgs {}).await;
         });
     }
 
@@ -362,13 +329,13 @@ impl M {
 
     // ---------- files ----------
 
-    fn play_here(self, f: FileRef) {
+    /// The app's own player, in a full-screen Android screen of its own.
+    fn play(self, f: FileRef) {
         let Some(conn) = self.conn.get_untracked() else { return };
         self.sheet.set(None);
         spawn_local(async move {
-            match call::<String>("stream_url", ConnPathArgs { conn_id: conn, path: f.path.clone() }).await {
-                Ok(url) => self.player.set(Some((f, url))),
-                Err(e) => self.notice.set(e),
+            if let Err(e) = call::<()>("play_native", ConnPathArgs { conn_id: conn, path: f.path }).await {
+                self.notice.set(e);
             }
         });
     }
@@ -406,11 +373,7 @@ impl M {
 
     /// Android's back button: close whatever is on top, else go one step back.
     fn back(self) {
-        if self.scanning.get_untracked() {
-            self.cancel_scan();
-        } else if self.player.with_untracked(Option::is_some) {
-            self.player.set(None);
-        } else if self.sheet.with_untracked(Option::is_some) {
+        if self.sheet.with_untracked(Option::is_some) {
             self.sheet.set(None);
         } else if self.login_for.with_untracked(Option::is_some) {
             self.login_for.set(None);
@@ -471,7 +434,7 @@ pub fn MobileApp() -> impl IntoView {
     });
 
     view! {
-        <div class="app mobile m" class:m-hide=move || m.scanning.get()>
+        <div class="app mobile m">
             {move || match m.screen.get() {
                 Screen::Home => view! { <Home m=m /> }.into_any(),
                 Screen::Pc => view! { <PcScreen m=m /> }.into_any(),
@@ -481,15 +444,11 @@ pub fn MobileApp() -> impl IntoView {
             <TrustSheet m=m />
             <PasswordSheet m=m />
             <DownloadsPanel m=m />
-            <PlayerPanel m=m />
             <Busy m=m />
             <Show when=move || !m.toast.with(String::is_empty)>
                 <div class="m-toast" role="status">{move || m.toast.get()}</div>
             </Show>
         </div>
-        <Show when=move || m.scanning.get()>
-            <ScanView m=m />
-        </Show>
     }
 }
 
@@ -776,26 +735,7 @@ fn FileSheet(m: M) -> impl IntoView {
             let (icon, class) = file_icon(&f.name);
             let icon_class = format!("m-ic {}", class.replace("ico", ""));
             let media = is_media(&f.name);
-            let here_first = plays_here(&f.name);
             let (f1, f2, f3) = (f.clone(), f.clone(), f.clone());
-            let play_here = move || {
-                let f = f1.clone();
-                view! {
-                    <button class="m-action" class:primary=here_first on:click=move |_| m.play_here(f.clone())>
-                        <Icon d=icons::PLAY />
-                        <span>{if here_first { "Play" } else { "Try playing here" }}</span>
-                    </button>
-                }
-            };
-            let play_app = move || {
-                let f = f2.clone();
-                view! {
-                    <button class="m-action" class:primary=!here_first on:click=move |_| m.play_in_app(f.clone())>
-                        <Icon d=icons::OPEN_APP />
-                        <span>"Play in a video app"<small>"VLC or another player on this phone"</small></span>
-                    </button>
-                }
-            };
             view! {
                 <div class="overlay m-overlay">
                     <div class="m-scrim" on:click=move |_| m.sheet.set(None)></div>
@@ -807,10 +747,15 @@ fn FileSheet(m: M) -> impl IntoView {
                                 <span class="m-sub">{human(f.size)}</span>
                             </div>
                         </div>
-                        {media.then(|| if here_first {
-                            view! { {play_here()} {play_app()} }.into_any()
-                        } else {
-                            view! { {play_app()} {play_here()} }.into_any()
+                        {media.then(|| view! {
+                            <button class="m-action primary" on:click=move |_| m.play(f1.clone())>
+                                <Icon d=icons::PLAY />
+                                <span>"Play"<small>"Streams from the PC, starts right away"</small></span>
+                            </button>
+                            <button class="m-action" on:click=move |_| m.play_in_app(f2.clone())>
+                                <Icon d=icons::OPEN_APP />
+                                <span>"Open in another app"<small>"VLC or another player on this phone"</small></span>
+                            </button>
                         })}
                         <button class="m-action" class:primary=!media on:click=move |_| m.download(f3.clone())>
                             <Icon d=icons::DOWNLOAD />
@@ -948,33 +893,6 @@ fn DownloadsPanel(m: M) -> impl IntoView {
 }
 
 #[component]
-fn PlayerPanel(m: M) -> impl IntoView {
-    move || {
-        m.player.get().map(|(f, url)| {
-            let name = f.name.clone();
-            view! {
-                <div class="m-panel m-player">
-                    <header class="m-bar">
-                        <button class="m-icon" aria-label="Close player" on:click=move |_| m.player.set(None)>
-                            <Icon d=icons::BACK />
-                        </button>
-                        <div class="m-bar-text"><span class="m-bar-title">{name}</span></div>
-                    </header>
-                    <video controls=true autoplay=true playsinline=true src=url></video>
-                    <p class="m-hint">
-                        "No picture or sound? "
-                        <button class="text-btn" on:click=move |_| {
-                            m.player.set(None);
-                            m.play_in_app(f.clone());
-                        }>"Play it in a video app"</button>
-                    </p>
-                </div>
-            }
-        })
-    }
-}
-
-#[component]
 fn Busy(m: M) -> impl IntoView {
     view! {
         <Show when=move || m.busy.with(Option::is_some)>
@@ -983,17 +901,5 @@ fn Busy(m: M) -> impl IntoView {
                 <span>{move || m.busy.get().unwrap_or_default()}</span>
             </div>
         </Show>
-    }
-}
-
-/// Shown over the camera picture while scanning (the page turns see-through).
-#[component]
-fn ScanView(m: M) -> impl IntoView {
-    view! {
-        <div class="m-scan-view">
-            <p class="m-scan-tip">"Point the camera at the QR code on the sharing PC"</p>
-            <div class="m-scan-frame"></div>
-            <button class="btn m-scan-cancel" on:click=move |_| m.cancel_scan()>"Cancel"</button>
-        </div>
     }
 }
