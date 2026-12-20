@@ -43,6 +43,39 @@ pub fn with_hint(msg: String) -> String {
     }
 }
 
+/// Seconds as m:ss, for countdowns ("4:05").
+pub fn clock(secs: u64) -> String {
+    format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Roughly how long is left, in words ("about 3 min").
+pub fn time_left(secs: f64) -> String {
+    let s = secs.max(0.0).round() as u64;
+    if s < 60 {
+        "under a minute".into()
+    } else if s < 3600 {
+        format!("{} min", (s + 30) / 60)
+    } else {
+        format!("{} h {} min", s / 3600, (s % 3600) / 60)
+    }
+}
+
+/// Shortens a long path in the middle, keeping its start and more of its
+/// end (the folder's own name): `F:\Media\…\Avatar Seven Havens S01`.
+pub fn middle_ellipsis(s: &str, max: usize) -> String {
+    let chars: Vec<char> = s.chars().collect();
+    if chars.len() <= max || max < 5 {
+        return s.to_string();
+    }
+    let keep = max - 1;
+    let head = keep * 2 / 5;
+    let tail = keep - head;
+    let mut out: String = chars[..head].iter().collect();
+    out.push('…');
+    out.extend(&chars[chars.len() - tail..]);
+    out
+}
+
 // ---------- folder colours ----------
 
 /// A shared folder's colour, 1 to 6 (CSS classes `.fc1` to `.fc6`): the first
@@ -160,6 +193,12 @@ pub mod icons {
     pub const SCAN: &str = r#"<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M8 8h3v3H8zM13 13h3v3h-3z"/>"#;
     pub const PLAY: &str = r#"<path d="M8 5v14l11-7z"/>"#;
     pub const OPEN_APP: &str = r#"<path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/>"#;
+    pub const SEARCH: &str = r#"<path d="M11 18a7 7 0 1 0 0-14 7 7 0 0 0 0 14zM20 20l-4-4"/>"#;
+    pub const EYE: &str = r#"<path d="M2.5 12S6 5.5 12 5.5 21.5 12 21.5 12 18 18.5 12 18.5 2.5 12 2.5 12z"/><circle cx="12" cy="12" r="3"/>"#;
+    pub const EYE_OFF: &str = r#"<path d="M4 4l16 16M10 6a9.5 9.5 0 0 1 2-.5c6 0 9.5 6.5 9.5 6.5a17 17 0 0 1-2.6 3.4M6.6 6.6A17 17 0 0 0 2.5 12S6 18.5 12 18.5a9 9 0 0 0 4.4-1.1M9.9 9.9a3 3 0 0 0 4.2 4.2"/>"#;
+    pub const GRID: &str = r#"<path d="M4 4h7v7H4zM13 4h7v7h-7zM4 13h7v7H4zM13 13h7v7h-7z"/>"#;
+    pub const LIST: &str = r#"<path d="M8 6h12M8 12h12M8 18h12M4 6h.01M4 12h.01M4 18h.01"/>"#;
+    pub const EDIT: &str = r#"<path d="M4 20h4L19 9l-4-4L4 16zM13.5 6.5l4 4"/>"#;
     pub const WIFI: &str = r#"<path d="M3.5 9.5a12 12 0 0 1 17 0M6.5 12.8a7.5 7.5 0 0 1 11 0M9.5 16a3.2 3.2 0 0 1 5 0"/><circle cx="12" cy="19" r="1"/>"#;
 }
 
@@ -175,6 +214,39 @@ pub fn Fingerprint(#[prop(into)] fp: Signal<String>) -> impl IntoView {
     view! {
         <div class="fp-grid" aria-label=move || format!("Fingerprint {}", fp.get())>
             {move || fp.get().split(':').map(|b| view! { <span>{b.to_string()}</span> }).collect_view()}
+        </div>
+    }
+}
+
+/// A password box with a key that shows or hides what was typed. The text
+/// stays in this signal only: it is never saved or logged.
+#[component]
+pub fn PasswordInput(
+    value: RwSignal<String>,
+    #[prop(into)] placeholder: Signal<String>,
+    #[prop(into)] label: String,
+    #[prop(optional)] node_ref: Option<NodeRef<leptos::html::Input>>,
+    #[prop(optional, into)] autocomplete: Option<String>,
+) -> impl IntoView {
+    let shown = RwSignal::new(false);
+    let node_ref = node_ref.unwrap_or_default();
+    view! {
+        <div class="pw-field">
+            <input type=move || if shown.get() { "text" } else { "password" }
+                node_ref=node_ref
+                autocomplete=autocomplete.unwrap_or_else(|| "off".into())
+                spellcheck="false"
+                aria-label=label
+                placeholder=move || placeholder.get()
+                prop:value=move || value.get()
+                on:input=move |ev| value.set(event_target_value(&ev)) />
+            <button type="button" class="icon-btn pw-eye"
+                aria-pressed=move || shown.get().to_string()
+                aria-label=move || if shown.get() { "Hide password" } else { "Show password" }
+                title=move || if shown.get() { "Hide password" } else { "Show password" }
+                on:click=move |_| shown.update(|s| *s = !*s)>
+                {move || if shown.get() { view! { <Icon d=icons::EYE_OFF /> } } else { view! { <Icon d=icons::EYE /> } }}
+            </button>
         </div>
     }
 }
@@ -206,6 +278,24 @@ mod tests {
         // Never fails: anything odd gets the first colour.
         assert_eq!(folder_colour(""), 1);
         assert_eq!(folder_colour("zz"), 1);
+    }
+
+    #[test]
+    fn long_paths_lose_their_middle() {
+        assert_eq!(middle_ellipsis("F:\\Movies", 20), "F:\\Movies");
+        let p = "F:\\Media\\Series\\2026\\Avatar Seven Havens S01";
+        let short = middle_ellipsis(p, 24);
+        assert_eq!(short.chars().count(), 24);
+        assert!(short.starts_with("F:\\Med") && short.ends_with("Havens S01") && short.contains('…'));
+    }
+
+    #[test]
+    fn countdowns_and_time_left_read_naturally() {
+        assert_eq!(clock(299), "4:59");
+        assert_eq!(clock(600), "10:00");
+        assert_eq!(time_left(20.0), "under a minute");
+        assert_eq!(time_left(95.0), "2 min");
+        assert_eq!(time_left(3725.0), "1 h 2 min");
     }
 
     #[test]

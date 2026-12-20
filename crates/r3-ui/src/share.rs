@@ -1,14 +1,17 @@
 //! "Share folders": pick folders, set passwords, start the server, and show
-//! the address, fingerprint and QR code other PCs need.
+//! the address, fingerprint and QR code other devices need.
 
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     api::{call, NoArgs, SavedShare, ServerStatus, ShareInput, StartArgs, TitleArgs},
-    util::{clean_path, folder_class, icons, Empty, Fingerprint, Icon},
+    util::{clean_path, folder_class, icons, middle_ellipsis, Fingerprint, Icon, PasswordInput},
 };
 
-/// One folder row. All fields are signals so the inputs stay in sync.
+const MIN_PASSWORD: usize = 6;
+const MAX_PASSWORD: usize = 128;
+
+/// One folder. All fields are signals so the inputs stay in sync.
 #[derive(Clone, Copy)]
 struct Row {
     id: usize,
@@ -16,9 +19,13 @@ struct Row {
     share_id: RwSignal<String>,
     name: RwSignal<String>,
     folder: RwSignal<String>,
+    /// Only what is typed now. Cleared once sharing starts: the PC keeps just
+    /// a hash of it.
     password: RwSignal<String>,
     /// The user typed a name, so don't overwrite it from the folder.
     name_touched: RwSignal<bool>,
+    /// While sharing, this folder's card is open as a form.
+    editing: RwSignal<bool>,
 }
 
 impl Row {
@@ -30,6 +37,7 @@ impl Row {
             name: RwSignal::new(name),
             folder: RwSignal::new(folder),
             password: RwSignal::new(String::new()),
+            editing: RwSignal::new(false),
         }
     }
 
@@ -43,6 +51,56 @@ impl Row {
             self.name.set(last.to_string());
         }
     }
+
+    /// What Apply compares against: id, name and folder.
+    fn shape(self) -> (String, String, String) {
+        (self.share_id.get(), self.name.get().trim().to_string(), self.folder.get().trim().to_string())
+    }
+}
+
+/// The folders and port sharing was started with, to tell when there are
+/// changes to apply.
+type Snapshot = (Vec<(String, String, String)>, String);
+
+/// Why sharing can't start yet, naming the folder, or None if it can.
+/// `kept` are folders already shared, which keep their password if none is typed.
+fn problem(rows: &[Row], kept: &[String], port: &str) -> Option<String> {
+    if rows.is_empty() {
+        return Some("Add a folder to share.".into());
+    }
+    let mut names: Vec<String> = Vec::new();
+    for r in rows {
+        let name = r.name.get().trim().to_string();
+        if name.is_empty() {
+            return Some("Give every folder a name others will see.".into());
+        }
+        let label = format!("\u{201c}{name}\u{201d}");
+        if r.folder.get().trim().is_empty() {
+            return Some(format!("{label} needs a folder. Use Browse to pick one."));
+        }
+        let typed = r.password.with(|p| p.chars().count());
+        let keeps = typed == 0 && kept.contains(&r.share_id.get());
+        if !keeps {
+            if typed == 0 {
+                return Some(format!("{label} needs a password."));
+            }
+            if typed < MIN_PASSWORD {
+                return Some(format!("The password for {label} needs {MIN_PASSWORD} or more characters."));
+            }
+            if typed > MAX_PASSWORD {
+                return Some(format!("The password for {label} is too long ({MAX_PASSWORD} characters at most)."));
+            }
+        }
+        let lower = name.to_lowercase();
+        if names.contains(&lower) {
+            return Some(format!("Two folders are called {label}. Each needs its own name."));
+        }
+        names.push(lower);
+    }
+    match port.trim().parse::<u16>() {
+        Ok(p) if p > 0 => None,
+        _ => Some("The port must be a number from 1 to 65535 (open Advanced).".into()),
+    }
 }
 
 #[component]
@@ -52,7 +110,9 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
     let add_row = move |share_id: String, name: String, folder: String| {
         let id = next_id.get_value();
         next_id.set_value(id + 1);
-        rows.update(|r| r.push(Row::new(id, share_id, name, folder)));
+        let row = Row::new(id, share_id, name, folder);
+        rows.update(|r| r.push(row));
+        row
     };
     // A new folder gets its id (and so its colour) from the backend.
     let add_new = move || {
@@ -62,25 +122,50 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
         });
     };
     let port = RwSignal::new("7878".to_string());
+    let show_port = RwSignal::new(false);
     let error = RwSignal::new(String::new());
     let busy = RwSignal::new(false);
+    let snapshot = RwSignal::new(None::<Snapshot>);
+    let take_snapshot = move || {
+        let shapes = rows.get_untracked().into_iter().map(|r| r.shape()).collect();
+        snapshot.set(Some((shapes, port.get_untracked().trim().to_string())));
+    };
 
     // Folders and names from last time (passwords are never saved).
     spawn_local(async move {
         let saved: Vec<SavedShare> = call("saved_shares", NoArgs {}).await.unwrap_or_default();
-        if saved.is_empty() {
-            add_new();
-        } else {
-            for s in saved {
-                add_row(s.id, s.name, s.folder);
-            }
+        for s in saved {
+            add_row(s.id, s.name, s.folder);
         }
         if let Ok(s) = call::<ServerStatus>("server_status", NoArgs {}).await {
+            if s.running {
+                port.set(s.port.to_string());
+                take_snapshot();
+            }
             status.set(s);
         }
     });
 
-    let start = move |_| {
+    let running = move || status.with(|s| s.running);
+    // Folders being shared right now: they keep their password on Apply.
+    let kept = move || -> Vec<String> {
+        status.with(|s| if s.running { s.shares.iter().map(|f| f.id.clone()).collect() } else { Vec::new() })
+    };
+    let blocked = Memo::new(move |_| problem(&rows.get(), &kept(), &port.get()));
+    let dirty = move || {
+        if !running() {
+            return false;
+        }
+        let list = rows.get();
+        let now: Vec<_> = list.iter().map(|r| r.shape()).collect();
+        let typed = list.iter().any(|r| r.password.with(|p| !p.is_empty()));
+        typed || snapshot.with(|s| s.as_ref().map_or(true, |(shapes, p)| *shapes != now || *p != port.get().trim()))
+    };
+
+    let start = move || {
+        if blocked.get_untracked().is_some() || busy.get_untracked() {
+            return;
+        }
         error.set(String::new());
         let list = rows.get_untracked();
         let shares: Vec<ShareInput> = list
@@ -88,29 +173,28 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
             .map(|r| ShareInput {
                 id: r.share_id.get_untracked(),
                 name: r.name.get_untracked().trim().to_string(),
-                folder: r.folder.get_untracked(),
+                folder: r.folder.get_untracked().trim().to_string(),
                 password: r.password.get_untracked(),
             })
             .collect();
-        if shares.is_empty() || shares.iter().any(|s| s.name.is_empty() || s.folder.is_empty() || s.password.is_empty()) {
-            error.set("Each folder needs a name, a folder path and a password.".into());
-            return;
-        }
-        let port: u16 = port.get_untracked().trim().parse().unwrap_or(7878);
+        let port_no: u16 = port.get_untracked().trim().parse().unwrap_or(7878);
         busy.set(true);
         spawn_local(async move {
-            match call::<ServerStatus>("start_server", StartArgs { shares, port }).await {
+            match call::<ServerStatus>("start_server", StartArgs { shares, port: port_no }).await {
                 Ok(s) => {
                     // The backend keeps only the Argon2 hash; forget the text.
                     for r in &list {
                         r.password.set(String::new());
+                        r.editing.set(false);
                     }
                     // Same order as sent: keep the ids it used (it replaces a
                     // missing or repeated one), so colours match other devices.
                     for (r, f) in list.iter().zip(&s.shares) {
                         r.share_id.set(f.id.clone());
                     }
+                    port.set(s.port.to_string());
                     status.set(s);
+                    take_snapshot();
                 }
                 Err(e) => {
                     error.set(e);
@@ -123,62 +207,154 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
         });
     };
 
-    let stop = move |_| {
+    let stop = move || {
         spawn_local(async move {
             if let Ok(s) = call::<ServerStatus>("stop_server", NoArgs {}).await {
                 status.set(s);
+                snapshot.set(None);
+                rows.with_untracked(|list| list.iter().for_each(|r| r.editing.set(false)));
             }
         });
     };
 
-    let running = move || status.with(|s| s.running);
+    let folder_count = move || {
+        status.with(|s| match s.shares.len() {
+            1 => "1 folder, ready for friends".to_string(),
+            n => format!("{n} folders, ready for friends"),
+        })
+    };
 
     view! {
-        <header class="page-head">
-            <h1>"Share folders"</h1>
-            <p>"Pick folders on this PC and give each one a password. Tell people the password in person; the app never sends it."</p>
-        </header>
-
-        <div class="share-grid">
-            <div class="pane">
-                <For each=move || rows.get() key=|r| r.id children=move |r| view! { <ShareRow r=r rows=rows error=error /> } />
-                <button class="text-btn" on:click=move |_| add_new()>
-                    <Icon d=icons::PLUS />
-                    "Add another folder"
+        <section class="hero" class:on=running>
+            <div class="switch-col">
+                <button class="switch" role="switch" aria-label="Sharing"
+                    aria-checked=move || running().to_string()
+                    disabled=move || busy.get() || (!running() && blocked.get().is_some())
+                    title=move || if running() { String::from("Stop sharing") } else { blocked.get().unwrap_or_else(|| "Start sharing".into()) }
+                    on:click=move |_| if running() { stop() } else { start() }>
+                    <span class="knob"></span>
                 </button>
-                <div class="actions">
-                    <label class="port">
-                        "Port"
-                        <input type="number" min="1" max="65535"
-                            prop:value=move || port.get()
-                            on:input=move |ev| port.set(event_target_value(&ev)) />
-                    </label>
-                    <Show when=running>
-                        <button class="btn danger" on:click=stop>"Stop sharing"</button>
-                    </Show>
-                    <button class="btn primary" disabled=move || busy.get() on:click=start>
-                        {move || if busy.get() { "Starting…" } else if running() { "Apply changes" } else { "Start sharing" }}
-                    </button>
-                </div>
-                <p class="error" role="alert">{move || error.get()}</p>
+                <span class="switch-label">
+                    {move || if busy.get() { "Starting…" } else if running() { "Sharing is on" } else { "Sharing is off" }}
+                </span>
             </div>
 
-            <div class="pane live">
+            <div class="hero-main">
                 <Show
                     when=running
                     fallback=|| view! {
-                        <Empty icon=icons::SIGNAL text="When you start sharing, the address and fingerprint other PCs need will show up here." />
+                        <h1>"Share folders"</h1>
+                        <p class="lead">"Pick folders on this PC and give each one a password. Tell people the password in person; the app never sends it."</p>
+                        <p class="hint">"Turn sharing on to show this PC's address, fingerprint and QR code."</p>
                     }
                 >
-                    <LiveStatus status=status />
+                    <h1>{folder_count}</h1>
+                    <div class="addr-row">
+                        <div class="addr">
+                            {move || {
+                                let s = status.get();
+                                if s.addresses.is_empty() {
+                                    view! { <div class="muted">{format!("Port {}. Run ipconfig to find this PC's address.", s.port)}</div> }.into_any()
+                                } else {
+                                    s.addresses.into_iter().map(|a| view! { <div>{a}</div> }).collect_view().into_any()
+                                }
+                            }}
+                        </div>
+                        <p class="hint">"Tell friends this address, or let their phone scan the code."</p>
+                    </div>
+                    <div class="fp-block">
+                        <Fingerprint fp=Signal::derive(move || status.with(|s| s.fingerprint.clone())) />
+                        <p class="hint">"The fingerprint. Other devices show this same grid when they connect; it should match tile for tile."</p>
+                    </div>
+                </Show>
+            </div>
+
+            {move || status.with(|s| if s.running { s.qr.clone() } else { None }).map(|qr| view! {
+                <img class="qr" src=qr alt="QR code with this PC's addresses and fingerprint, never a password. Phones scan it with R3-Drive." />
+            })}
+        </section>
+
+        <div class="shelf-head">
+            <h2>"Folders on the shelf"</h2>
+            <button class="btn" on:click=move |_| add_new()>
+                <Icon d=icons::PLUS />"Add a folder"
+            </button>
+        </div>
+
+        <Show
+            when=move || !rows.with(|r| r.is_empty())
+            fallback=move || view! {
+                <button class="folder empty-folder" on:click=move |_| add_new()>
+                    <span class="folder-tab" aria-hidden="true"></span>
+                    <span class="folder-body">
+                        <Icon d=icons::PLUS />
+                        <span class="folder-name">"Add a folder"</span>
+                        <span class="folder-meta">"Pick a folder on this PC to share with friends."</span>
+                    </span>
+                </button>
+            }
+        >
+            <div class="shelf">
+                <For each=move || rows.get() key=|r| r.id children=move |r| view! {
+                    <FolderCard r=r rows=rows status=status error=error />
+                } />
+            </div>
+        </Show>
+
+        <div class="share-foot">
+            <div class="adv">
+                <button class="text-btn" aria-expanded=move || show_port.get().to_string()
+                    on:click=move |_| show_port.update(|v| *v = !*v)>
+                    {move || format!("Advanced: port {}", port.get().trim())}
+                </button>
+                <Show when=move || show_port.get()>
+                    <label class="port">
+                        "Port"
+                        <input type="number" min="1" max="65535" class="mono"
+                            prop:value=move || port.get()
+                            on:input=move |ev| port.set(event_target_value(&ev)) />
+                    </label>
+                </Show>
+            </div>
+            <p class="why" aria-live="polite">{move || if busy.get() { None } else { blocked.get() }}</p>
+            <div class="foot-keys">
+                <Show
+                    when=running
+                    fallback=move || view! {
+                        <button class="btn primary big" disabled=move || busy.get() || blocked.get().is_some()
+                            on:click=move |_| start()>
+                            {move || if busy.get() { "Starting…" } else { "Start sharing" }}
+                        </button>
+                    }
+                >
+                    <Show when=dirty>
+                        <button class="btn primary big" disabled=move || busy.get() || blocked.get().is_some()
+                            on:click=move |_| start()>
+                            {move || if busy.get() { "Applying…" } else { "Apply changes" }}
+                        </button>
+                    </Show>
+                    <button class="btn danger big" on:click=move |_| stop()>"Stop sharing"</button>
                 </Show>
             </div>
         </div>
+        <p class="error" role="alert">{move || error.get()}</p>
     }
 }
 
+/// One folder on the shelf. While shared it shows what friends get; to add or
+/// change one it opens into a form on the folder itself.
 #[component]
-fn ShareRow(r: Row, rows: RwSignal<Vec<Row>>, error: RwSignal<String>) -> impl IntoView {
+fn FolderCard(r: Row, rows: RwSignal<Vec<Row>>, status: RwSignal<ServerStatus>, error: RwSignal<String>) -> impl IntoView {
+    let shared = move || status.with(|s| s.running && s.shares.iter().any(|f| f.id == r.share_id.get()));
+    let as_form = move || !shared() || r.editing.get();
+    let class = move || {
+        format!("folder {} {}", folder_class(&r.share_id.get()), if as_form() { "form" } else { "card" })
+    };
+    let label = move || {
+        let n = r.name.get();
+        if n.trim().is_empty() { "this folder".to_string() } else { n }
+    };
+
     let browse = move |_| {
         spawn_local(async move {
             match call::<Option<String>>("pick_folder", TitleArgs { title: "Choose a folder to share".into() }).await {
@@ -191,67 +367,58 @@ fn ShareRow(r: Row, rows: RwSignal<Vec<Row>>, error: RwSignal<String>) -> impl I
             }
         });
     };
+    let remove = move |_| rows.update(|v| v.retain(|x| x.id != r.id));
+    let placeholder = Signal::derive(move || {
+        if shared() { "New password (optional)".to_string() } else { "Password, 6+ characters".to_string() }
+    });
 
     view! {
-        <div class=move || format!("share-row {}", folder_class(&r.share_id.get()))>
-            <span class="share-swatch" aria-hidden="true"></span>
-            <input class="f-name" placeholder="Name others will see" maxlength="64" aria-label="Share name"
-                prop:value=move || r.name.get()
-                on:input=move |ev| {
-                    let v = event_target_value(&ev);
-                    r.name_touched.set(!v.trim().is_empty());
-                    r.name.set(v);
-                } />
-            <input class="f-pw" type="password" placeholder="Password, 6+ characters" autocomplete="new-password" aria-label="Share password"
-                prop:value=move || r.password.get()
-                on:input=move |ev| r.password.set(event_target_value(&ev)) />
-            <button class="icon-btn f-rm" title="Remove this folder" aria-label="Remove this folder"
-                on:click=move |_| rows.update(|v| v.retain(|x| x.id != r.id))>
-                <Icon d=icons::CLOSE />
-            </button>
-            <input class="f-folder" placeholder="Folder, e.g. D:\\Movies" spellcheck="false" aria-label="Folder path"
-                prop:value=move || r.folder.get()
-                on:input=move |ev| r.folder.set(clean_path(&event_target_value(&ev)))
-                on:change=move |_| r.default_name() />
-            <button class="btn small f-pick" on:click=browse>"Browse…"</button>
-        </div>
-    }
-}
-
-#[component]
-fn LiveStatus(status: RwSignal<ServerStatus>) -> impl IntoView {
-    let fp = Signal::derive(move || status.with(|s| s.fingerprint.clone()));
-    view! {
-        <div class="live-head">
-            <span class="live-pill"><span class="dot"></span>"Sharing"</span>
-            <span class="live-shares">
-                {move || status.with(|s| s.shares.iter().map(|f| view! {
-                    <span class=format!("chip {}", folder_class(&f.id))>{f.name.clone()}</span>
-                }).collect_view())}
-            </span>
-        </div>
-
-        <h2>"Address"</h2>
-        <div class="addr">
-            {move || {
-                let s = status.get();
-                if s.addresses.is_empty() {
-                    view! { <div class="muted">{format!("Port {}. Run ipconfig to find this PC's address.", s.port)}</div> }.into_any()
-                } else {
-                    s.addresses.into_iter().map(|a| view! { <div>{a}</div> }).collect_view().into_any()
-                }
-            }}
-        </div>
-
-        <h2>"Fingerprint"</h2>
-        <p class="hint">"The other PC shows the same grid when it connects. Check they match before trusting."</p>
-        <Fingerprint fp=fp />
-
-        {move || status.with(|s| s.qr.clone()).map(|qr| view! {
-            <div class="qr-row">
-                <img src=qr alt="QR code with this PC's address and fingerprint" />
-                <p class="hint">"Phones: tap Scan QR code in the R3-Drive app. It opens this PC and lists every folder shared here; each still needs its own password. The code holds only this PC's addresses and fingerprint, never a password."</p>
+        <article class=class>
+            <span class="folder-tab" aria-hidden="true"></span>
+            <div class="folder-body">
+                <Show
+                    when=as_form
+                    fallback=move || view! {
+                        <div class="folder-top">
+                            <span class="folder-name">{move || r.name.get()}</span>
+                            <button class="icon-btn small" title="Change this folder" aria-label=move || format!("Change {}", label())
+                                on:click=move |_| r.editing.set(true)>
+                                <Icon d=icons::EDIT />
+                            </button>
+                        </div>
+                        <span class="folder-path mono" title=move || r.folder.get()>{move || middle_ellipsis(&r.folder.get(), 34)}</span>
+                        <div class="folder-meta">
+                            <span>{move || if r.password.with(|p| p.is_empty()) { "Password set" } else { "New password, not applied yet" }}</span>
+                        </div>
+                    }
+                >
+                    <div class="ff-row">
+                        <input class="f-name" placeholder="Name others will see" maxlength="64" aria-label="Name others will see"
+                            prop:value=move || r.name.get()
+                            on:input=move |ev| {
+                                let v = event_target_value(&ev);
+                                r.name_touched.set(!v.trim().is_empty());
+                                r.name.set(v);
+                            } />
+                        <button class="icon-btn small" title="Remove this folder" aria-label=move || format!("Remove {}", label())
+                            on:click=remove>
+                            <Icon d=icons::CLOSE />
+                        </button>
+                    </div>
+                    <div class="ff-row">
+                        <input class="f-folder mono" placeholder="Folder, e.g. D:\\Movies" spellcheck="false" aria-label="Folder on this PC"
+                            title=move || r.folder.get()
+                            prop:value=move || r.folder.get()
+                            on:input=move |ev| r.folder.set(clean_path(&event_target_value(&ev)))
+                            on:change=move |_| r.default_name() />
+                        <button class="btn small" on:click=browse>"Browse…"</button>
+                    </div>
+                    <PasswordInput value=r.password placeholder=placeholder label="Password for this folder" autocomplete="new-password" />
+                    <Show when=move || shared() && r.editing.get()>
+                        <button class="text-btn small done" on:click=move |_| r.editing.set(false)>"Done"</button>
+                    </Show>
+                </Show>
             </div>
-        })}
+        </article>
     }
 }

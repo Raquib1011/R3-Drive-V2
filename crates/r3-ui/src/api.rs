@@ -27,6 +27,37 @@ pub async fn call<R: DeserializeOwned>(cmd: &str, args: impl Serialize) -> Resul
     serde_wasm_bindgen::from_value(value).map_err(|e| e.to_string())
 }
 
+/// Why a login failed. `locked_secs` is set during a lockout.
+#[derive(Deserialize, Clone, Default)]
+pub struct LoginError {
+    pub message: String,
+    pub locked_secs: Option<u64>,
+}
+
+impl LoginError {
+    fn plain(message: String) -> Self {
+        Self { message, locked_secs: None }
+    }
+
+    /// One line for screens without a countdown.
+    pub fn text(&self) -> String {
+        match self.locked_secs {
+            Some(s) => format!("{} Try again in {}.", self.message, crate::util::clock(s)),
+            None => self.message.clone(),
+        }
+    }
+}
+
+/// Logs in to a share. On failure says whether the PC has paused this
+/// device after wrong passwords, and for how long.
+pub async fn login(args: LoginArgs) -> Result<u64, LoginError> {
+    let args = serde_wasm_bindgen::to_value(&args).map_err(|e| LoginError::plain(e.to_string()))?;
+    match tauri_invoke("login", args).await {
+        Ok(v) => serde_wasm_bindgen::from_value(v).map_err(|e| LoginError::plain(e.to_string())),
+        Err(e) => Err(serde_wasm_bindgen::from_value::<LoginError>(e.clone()).unwrap_or_else(|_| LoginError::plain(js_error(e)))),
+    }
+}
+
 #[derive(Deserialize)]
 struct Event<T> {
     payload: T,

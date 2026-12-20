@@ -53,16 +53,17 @@ impl Share {
         password: &str,
         params: KdfParams,
     ) -> Result<Self, ShareError> {
-        let name = name.into().trim().to_string();
-        if name.is_empty() || name.chars().count() > 64 {
-            return Err(ShareError::BadName);
-        }
-        let root = std::fs::canonicalize(folder.as_ref()).map_err(ShareError::BadFolder)?;
-        if !root.is_dir() {
-            return Err(ShareError::NotADirectory);
-        }
+        let (name, root) = checked(name.into(), folder.as_ref())?;
         let verifier = PasswordVerifier::new(password, params)?;
         Ok(Self { id, name, root, verifier })
+    }
+
+    /// The same share, keeping its id and password hash, with a new name or
+    /// folder. Lets the owner change a shared folder without typing its
+    /// password again; the password itself was never kept.
+    pub fn renamed(&self, name: impl Into<String>, folder: impl AsRef<Path>) -> Result<Self, ShareError> {
+        let (name, root) = checked(name.into(), folder.as_ref())?;
+        Ok(Self { id: self.id, name, root, verifier: self.verifier.clone() })
     }
 
     pub fn root(&self) -> &Path {
@@ -72,6 +73,19 @@ impl Share {
     pub fn verifier(&self) -> &PasswordVerifier {
         &self.verifier
     }
+}
+
+/// A share's name (1-64 characters) and its folder, made canonical.
+fn checked(name: String, folder: &Path) -> Result<(String, PathBuf), ShareError> {
+    let name = name.trim().to_string();
+    if name.is_empty() || name.chars().count() > 64 {
+        return Err(ShareError::BadName);
+    }
+    let root = std::fs::canonicalize(folder).map_err(ShareError::BadFolder)?;
+    if !root.is_dir() {
+        return Err(ShareError::NotADirectory);
+    }
+    Ok((name, root))
 }
 
 /// What clients are allowed to see about a share. Never includes the real path.

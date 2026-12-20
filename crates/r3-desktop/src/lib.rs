@@ -54,7 +54,8 @@ use std::{
 use base64::{engine::general_purpose::STANDARD, Engine};
 use proxy::{Conn, Conns, Proxy};
 use r3_core::{
-    client::{fetch_fingerprint, Client},
+    auth::AuthError,
+    client::{fetch_fingerprint, Client, ClientError},
     discovery::{self, Announcement},
     downloads::{pick_destination, safe_file_name},
     kdf::KdfParams,
@@ -93,6 +94,9 @@ struct Backend {
 struct Running {
     tasks: Vec<JoinHandle<()>>,
     status: ServerStatus,
+    /// The shares being served (with their password hashes, never the
+    /// passwords), so Apply can keep a folder's password.
+    shares: Vec<Share>,
 }
 
 impl Drop for Running {
@@ -199,6 +203,28 @@ fn share_ids(wanted: &[Option<String>]) -> Vec<Uuid> {
         .collect()
 }
 
+/// Turns the folders from the Share tab into shares. A typed password is
+/// hashed; an empty one keeps the hash of the running share with the same id
+/// (Apply while sharing), and is refused if there is none.
+fn build_shares(inputs: Vec<ShareInput>, ids: Vec<Uuid>, current: &[Share]) -> Result<Vec<Share>, String> {
+    inputs
+        .into_iter()
+        .zip(ids)
+        .map(|(s, id)| {
+            let name = s.name.trim().to_string();
+            let built = if s.password.is_empty() {
+                match current.iter().find(|c| c.id == id) {
+                    Some(old) => old.renamed(&name, &s.folder),
+                    None => return Err(format!("\"{name}\" needs a password.")),
+                }
+            } else {
+                Share::with_id(id, &name, &s.folder, &s.password, KdfParams::DEFAULT)
+            };
+            built.map_err(|e| format!("\"{name}\": {e}"))
+        })
+        .collect()
+}
+
 fn qr_data_url(text: &str) -> Option<String> {
     use qrcode::render::svg;
     let code = qrcode::QrCode::new(text.as_bytes()).ok()?;
@@ -274,11 +300,8 @@ fn stop_server(st: State<'_, Backend>) -> ServerStatus {
 
 #[tauri::command]
 async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16) -> CmdResult<ServerStatus> {
-    let was_running = lock(&st.server).take().is_some();
-    if was_running {
-        // Let the old listener close before binding the port again.
-        tokio::time::sleep(Duration::from_millis(300)).await;
-    }
+    // While sharing, a folder sent with no password keeps the one it has.
+    let current: Vec<Share> = lock(&st.server).as_ref().map(|r| r.shares.clone()).unwrap_or_default();
     if shares.is_empty() {
         return Err("Add at least one folder to share.".into());
     }
@@ -295,19 +318,15 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
         .zip(&ids)
         .map(|(s, id)| SavedShare { id: id.to_string(), name: s.name.clone(), folder: s.folder.clone() })
         .collect();
-    // Argon2 is deliberately slow: hash off the async threads.
-    let built = tauri::async_runtime::spawn_blocking(move || {
-        shares
-            .into_iter()
-            .zip(ids)
-            .map(|(s, id)| {
-                Share::with_id(id, s.name.clone(), &s.folder, &s.password, KdfParams::DEFAULT)
-                    .map_err(|e| format!("\"{}\": {e}", s.name))
-            })
-            .collect::<Result<Vec<_>, String>>()
-    })
-    .await
-    .map_err(err)??;
+    // Argon2 is deliberately slow: hash off the async threads. Everything is
+    // checked before the old server stops, so a mistake leaves sharing on.
+    let built = tauri::async_runtime::spawn_blocking(move || build_shares(shares, ids, &current))
+        .await
+        .map_err(err)??;
+    if lock(&st.server).take().is_some() {
+        // Let the old listener close before binding the port again.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+    }
     let _ = std::fs::write(shares_file(&st.data_dir), serde_json::to_vec_pretty(&saved).unwrap_or_default());
 
     let identity = TlsIdentity::load_or_create(&st.data_dir).map_err(err)?;
@@ -319,6 +338,7 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
     let port = listener.local_addr().map_err(err)?.port();
     let share_names: Vec<String> = built.iter().map(|s| s.name.clone()).collect();
     let share_list: Vec<ShareInfo> = built.iter().map(|s| ShareInfo { id: s.id, name: s.name.clone() }).collect();
+    let kept = built.clone();
 
     let server = tauri::async_runtime::spawn(async move {
         let _ = serve_tls(listener, ServerState::new(built, fp), tls).await;
@@ -340,7 +360,7 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
         qr,
         shares: share_list,
     };
-    *lock(&st.server) = Some(Running { tasks: vec![server, responder], status: status.clone() });
+    *lock(&st.server) = Some(Running { tasks: vec![server, responder], status: status.clone(), shares: kept });
     Ok(status)
 }
 
@@ -465,13 +485,49 @@ async fn list_shares(st: State<'_, Backend>, addr: String) -> CmdResult<Vec<Shar
 }
 
 #[tauri::command]
-async fn login(st: State<'_, Backend>, addr: String, share_id: String, password: String) -> CmdResult<u64> {
-    let client = trusted_client(&st, &addr)?;
-    let id = share_id.parse().map_err(err)?;
-    let session = client.login(id, &password).await.map_err(err)?;
+async fn login(st: State<'_, Backend>, addr: String, share_id: String, password: String) -> Result<u64, LoginError> {
+    let client = trusted_client(&st, &addr).map_err(LoginError::other)?;
+    let id = share_id.parse().map_err(LoginError::other)?;
+    let session = client.login(id, &password).await.map_err(LoginError::from)?;
     let conn = st.next_conn.fetch_add(1, Ordering::Relaxed);
     lock(&st.conns).insert(conn, Arc::new(Conn { client, session }));
     Ok(conn)
+}
+
+/// Why a login failed. A lockout says how long it lasts, so the password
+/// screen can count down and keep Open off until then.
+#[derive(Debug, Serialize, PartialEq)]
+struct LoginError {
+    message: String,
+    /// Seconds until this device may try again (the sharing PC decides).
+    locked_secs: Option<u64>,
+}
+
+impl LoginError {
+    fn other(e: impl std::fmt::Display) -> Self {
+        Self { message: e.to_string(), locked_secs: None }
+    }
+}
+
+impl From<ClientError> for LoginError {
+    fn from(e: ClientError) -> Self {
+        match e {
+            ClientError::Auth(AuthError::Locked { retry_after }) => Self {
+                message: "Too many wrong passwords.".into(),
+                // A server can't make the screen wait more than an hour.
+                locked_secs: Some(retry_after.as_secs().clamp(1, 3600)),
+            },
+            ClientError::Auth(AuthError::WrongPassword { attempts_left }) => Self {
+                message: match attempts_left {
+                    0 => "Wrong password.".to_string(),
+                    1 => "Wrong password. 1 more try before a pause.".to_string(),
+                    n => format!("Wrong password. {n} more tries before a pause."),
+                },
+                locked_secs: None,
+            },
+            other => Self::other(other),
+        }
+    }
 }
 
 fn conn(st: &Backend, id: u64) -> CmdResult<Arc<Conn>> {
@@ -859,6 +915,43 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_lockout_says_how_long_it_lasts() {
+        let locked = LoginError::from(ClientError::Auth(AuthError::Locked { retry_after: Duration::from_secs(299) }));
+        assert_eq!(locked.locked_secs, Some(299));
+        // A server can't make the screen wait for days.
+        let long = LoginError::from(ClientError::Auth(AuthError::Locked { retry_after: Duration::from_secs(1 << 40) }));
+        assert_eq!(long.locked_secs, Some(3600));
+        let wrong = LoginError::from(ClientError::Auth(AuthError::WrongPassword { attempts_left: 2 }));
+        assert_eq!(wrong.locked_secs, None);
+        assert!(wrong.message.contains("2 more tries"));
+    }
+
+    #[test]
+    fn apply_keeps_a_password_only_for_a_folder_already_shared() {
+        // Any existing folder will do (nothing is written): this crate's own.
+        let dir = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fast = KdfParams { m_cost: 64, t_cost: 1, p_cost: 1 };
+        let old = Share::with_params("Movies", dir, "correct horse", fast).unwrap();
+        let input = |id: &Uuid, name: &str, pw: &str| ShareInput {
+            id: Some(id.to_string()),
+            name: name.into(),
+            folder: dir.display().to_string(),
+            password: pw.into(),
+        };
+        // Same id, no password typed: renamed, same password hash.
+        let kept = build_shares(vec![input(&old.id, "Films", "")], vec![old.id], &[old.clone()]).unwrap();
+        assert_eq!(kept[0].id, old.id);
+        assert_eq!(kept[0].name, "Films");
+        assert_eq!(kept[0].verifier().salt(), old.verifier().salt());
+        // A new folder with no password is refused, naming the folder.
+        let new_id = Uuid::new_v4();
+        let e = build_shares(vec![input(&new_id, "Games", "")], vec![new_id], &[old.clone()]).unwrap_err();
+        assert!(e.contains("Games") && e.contains("needs a password"));
+        // Not sharing: nothing to keep.
+        assert!(build_shares(vec![input(&old.id, "Movies", "")], vec![old.id], &[]).is_err());
+    }
 
     #[test]
     fn folders_keep_their_ids_but_never_share_one() {

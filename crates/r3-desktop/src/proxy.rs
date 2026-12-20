@@ -300,9 +300,15 @@ mod tests {
             }
             assert_eq!(lock(&streams).len(), MAX_STREAMS);
             assert_eq!(ids(&streams)[0], 30 - MAX_STREAMS as u64);
-            tokio::task::yield_now().await;
-            let closed = tasks.iter().filter(|t| t.is_finished()).count();
-            assert_eq!(closed, 30 - MAX_STREAMS);
+            // Aborted tasks stop on their worker thread: give them a moment.
+            let closed = || tasks.iter().filter(|t| t.is_finished()).count();
+            for _ in 0..200 {
+                if closed() >= 30 - MAX_STREAMS {
+                    break;
+                }
+                tokio::time::sleep(std::time::Duration::from_millis(5)).await;
+            }
+            assert_eq!(closed(), 30 - MAX_STREAMS);
         });
     }
 }

@@ -9,7 +9,7 @@ mod share;
 mod util;
 
 use api::ServerStatus;
-use connect::ConnectPage;
+use connect::{ConnectPage, ConnectRail, Ctx};
 use leptos::prelude::*;
 use share::SharePage;
 use util::{icons, Icon};
@@ -45,6 +45,8 @@ fn App() -> impl IntoView {
 fn DesktopApp() -> impl IntoView {
     let tab = RwSignal::new(Tab::Share);
     let status = RwSignal::new(ServerStatus::default());
+    // Connect's state: its PCs and folders show in the rail, its files in the page.
+    let ctx = Ctx::new();
 
     let beacon_text = move || {
         status.with(|s| match (s.running, s.shares.len()) {
@@ -68,7 +70,9 @@ fn DesktopApp() -> impl IntoView {
                         <Icon d=icons::PC />
                         <span>"Connect"</span>
                     </button>
-                    <div class="rail-spacer"></div>
+                    <Show when=move || tab.get() == Tab::Connect fallback=|| view! { <div class="rail-spacer"></div> }>
+                        <ConnectRail ctx=ctx />
+                    </Show>
                     <button class="beacon" class:on=move || status.with(|s| s.running) title=beacon_text aria-label=beacon_text
                         on:click=move |_| tab.set(Tab::Share)>
                         <span class="dot"></span>
@@ -80,7 +84,7 @@ fn DesktopApp() -> impl IntoView {
                         <SharePage status=status />
                     </section>
                     <section class="page" class:active=move || tab.get() == Tab::Connect>
-                        <ConnectPage tab=tab />
+                        <ConnectPage tab=tab ctx=ctx />
                     </section>
                 </main>
             </div>

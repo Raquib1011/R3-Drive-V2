@@ -283,7 +283,7 @@ impl M {
         self.login_error.set(String::new());
         spawn_local(async move {
             let args = LoginArgs { addr: self.addr.get_untracked(), share_id: share.id.clone(), password };
-            match call::<u64>("login", args).await {
+            match api::login(args).await {
                 Ok(conn) => {
                     self.conn.set(Some(conn));
                     self.share_name.set(share.name);
@@ -291,7 +291,7 @@ impl M {
                     self.entries.set(Vec::new());
                     self.browse(String::new());
                 }
-                Err(e) => self.login_error.set(e),
+                Err(e) => self.login_error.set(e.text()),
             }
             self.login_busy.set(false);
         });

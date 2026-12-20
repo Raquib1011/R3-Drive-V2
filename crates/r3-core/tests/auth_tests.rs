@@ -174,6 +174,22 @@ async fn correct_password_logs_in() {
 }
 
 #[tokio::test]
+async fn a_renamed_share_keeps_its_id_and_only_its_password() {
+    let (tmp, share) = setup();
+    let moved = share.renamed("  Renamed  ", tmp.path().join("shared").join("sub")).unwrap();
+    assert_eq!(moved.id, share.id);
+    assert_eq!(moved.name, "Renamed");
+    assert!(moved.root().ends_with("sub"));
+    let id = moved.id;
+    let app = app_at(&AppState::new(vec![moved], FP), client_addr());
+    assert!(login(&app, id, PASSWORD).await.is_ok());
+    assert!(login(&app, id, "not the password").await.is_err());
+    // Still checked like a new share: a missing folder or empty name is refused.
+    assert!(share.renamed("X", tmp.path().join("nope")).is_err());
+    assert!(share.renamed("   ", tmp.path().join("shared")).is_err());
+}
+
+#[tokio::test]
 async fn files_require_login() {
     let (_tmp, share) = setup();
     let id = share.id;
