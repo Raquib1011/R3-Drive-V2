@@ -38,14 +38,6 @@ impl LoginError {
     fn plain(message: String) -> Self {
         Self { message, locked_secs: None }
     }
-
-    /// One line for screens without a countdown.
-    pub fn text(&self) -> String {
-        match self.locked_secs {
-            Some(s) => format!("{} Try again in {}.", self.message, crate::util::clock(s)),
-            None => self.message.clone(),
-        }
-    }
 }
 
 /// Logs in to a share. On failure says whether the PC has paused this

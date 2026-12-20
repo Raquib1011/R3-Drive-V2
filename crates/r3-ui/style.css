@@ -109,7 +109,7 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
 /* ---------- keys: every button presses down ----------
    Each kind of key sets --key-bg, --key-ink and --key-edge; --depth is how
    tall its edge is. Pressing moves it down onto the edge (80 ms). */
-.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-row, .m-action {
+.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-chip {
   --key-bg: var(--key); --key-ink: var(--ink); --key-edge: var(--edge); --depth: 4px;
   background: var(--key-bg);
   color: var(--key-ink);
@@ -118,12 +118,12 @@ svg { width: 18px; height: 18px; fill: none; stroke: currentColor; stroke-width:
   box-shadow: inset 0 1px 0 #ffffff2a, 0 var(--depth) 0 var(--key-edge);
   transition: transform 80ms ease-out, box-shadow 80ms ease-out, filter 120ms;
 }
-:is(.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-row, .m-action):hover:not(:disabled) { filter: brightness(1.07); }
-:is(.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-row, .m-action):active:not(:disabled) {
+:is(.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-chip):hover:not(:disabled) { filter: brightness(1.07); }
+:is(.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-chip):active:not(:disabled) {
   transform: translateY(calc(var(--depth) - 1px));
   box-shadow: inset 0 1px 0 #ffffff2a, 0 1px 0 var(--key-edge);
 }
-:is(.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-row, .m-action):disabled { opacity: .5; cursor: default; }
+:is(.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-chip):disabled { opacity: .5; cursor: default; }
 
 .btn {
   display: inline-flex; align-items: center; justify-content: center; gap: 8px;
@@ -578,18 +578,19 @@ video { width: 100%; max-height: 68vh; background: #000; border-radius: var(--r-
   min-height: 64px; padding: 14px 18px 8px;
 }
 .m-bar .logo {
-  width: 36px; height: 34px; font-size: 14px; border-radius: var(--r-sm);
+  width: 38px; height: 36px; font-size: 14px; border-radius: var(--r-sm);
   box-shadow: inset 0 1px 0 #ffffff2a, 0 4px 0 var(--coral-edge);
 }
 .m-bar-text { flex: 1; min-width: 0; display: flex; flex-direction: column; }
 /* wraps instead of cutting off: a PC's address must show in full */
 .m-bar-title {
-  font: 800 22px/1.2 var(--font); overflow-wrap: anywhere; overflow: hidden;
+  font: 800 24px/1.2 var(--font); overflow-wrap: anywhere; overflow: hidden;
   display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
 }
 /* small phones: an address like 192.168.0.181:7878 still fits on one line */
-@media (max-width: 380px) { .m-bar-title { font-size: 18px; } }
-.m-bar-sub { order: -1; font-size: 13px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+@media (max-width: 380px) { .m-bar-title.addr { font-size: 18px; } }
+.m-home-bar .m-bar-title { font-size: 23px; }
+.m-bar-sub { order: -1; font-size: 13.5px; color: var(--muted); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .m-bar-sub:empty { display: none; }
 .m-icon {
   position: relative; display: grid; place-items: center; flex: none;
@@ -619,33 +620,88 @@ video { width: 100%; max-height: 68vh; background: #000; border-radius: var(--r-
 .m-scan strong { font: 800 23px/1.2 var(--font); }
 .m-scan span span { font-size: 14.5px; font-weight: 500; }
 
-.m-section { display: flex; align-items: center; justify-content: space-between; margin: 4px 0 -6px; }
-.m-section h2 { margin: 0; font: 700 19px var(--font); color: var(--ink); }
+.m-section { display: flex; align-items: center; justify-content: space-between; min-height: 46px; margin: 4px 0 -6px; }
+.m-section h2 { margin: 0; font: 700 20px var(--font); color: var(--ink); }
+.m-searching { color: var(--muted); font-size: 15px; }
 
 .m-list { display: flex; flex-direction: column; gap: 14px; }
-/* a PC, folder or file: a raised card that presses like a key */
-.m-row {
-  --key-bg: var(--surface); --depth: 5px;
-  display: flex; align-items: center; gap: 14px; width: 100%; min-height: 68px; padding: 12px 10px 12px 14px;
-  border-radius: var(--r-lg); text-align: left; font: inherit;
-  box-shadow: inset 0 1px 0 #ffffff14, 0 var(--depth) 0 var(--edge);
+.m-grow { flex: 1; min-height: 0; margin-top: -18px; }
+
+/* a PC found nearby: a raised card; its top opens the PC, a chip opens a folder */
+.m-pc { border-radius: var(--r-lg); background: var(--surface); box-shadow: inset 0 1px 0 #ffffff14, 0 5px 0 var(--edge); }
+.m-pc-open {
+  display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; width: 100%;
+  padding: 16px 16px 14px; border: 0; background: none; color: var(--ink); font: inherit; text-align: left;
+  border-radius: var(--r-lg); cursor: pointer;
 }
-.m-row:active:not(:disabled) { box-shadow: inset 0 1px 0 #ffffff14, 0 1px 0 var(--edge); }
-.m-files { gap: 12px; }
-.m-files .m-row { min-height: 64px; }
-.m-row .tile { width: 42px; height: 42px; }
-.m-main { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
-.m-name {
-  font-weight: 600; line-height: 1.3; overflow-wrap: anywhere; overflow: hidden;
-  display: -webkit-box; -webkit-line-clamp: 2; -webkit-box-orient: vertical;
+.m-pc-open:active { background: var(--surface-hi); }
+.m-pc-addr { font-size: 18px; font-weight: 500; line-height: 1.3; overflow-wrap: anywhere; }
+.m-pc .tag { font-size: 14px; flex: none; padding-top: 2px; }
+.m-chips { display: flex; flex-wrap: wrap; gap: 10px; padding: 0 16px 16px; }
+/* a folder as a small key in its colour (no colour until the PC is trusted) */
+.m-chip {
+  --key-bg: var(--fc); --key-ink: var(--on-color); --key-edge: var(--fc-edge); --depth: 3px;
+  min-height: 44px; padding: 0 16px; border-radius: var(--r-sm); font: 700 16px var(--font);
+  max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap;
 }
-.m-sub { font-size: 13.5px; color: var(--muted); }
-.m-chev { display: grid; color: var(--muted); }
+.m-chip.plain { --key-bg: var(--key-2); --key-ink: var(--ink); --key-edge: var(--edge); }
+.m-help { padding: 16px 18px; border-radius: var(--r-lg); background: var(--surface); box-shadow: var(--raised); }
+.m-help strong { font: 700 17px var(--font); }
+.m-help p { margin: 6px 0 0; color: var(--ink-2); font-size: 15px; }
+
+/* while something downloads: a sunken pill that opens Downloads */
+.m-pill {
+  display: flex; align-items: center; gap: 12px; width: 100%; min-height: 56px; padding: 0 18px;
+  border: 0; border-radius: 99px; background: var(--inset); box-shadow: var(--sunken);
+  color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+}
+.m-pill .name { font-weight: 600; max-width: 38%; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.m-pill .bar { flex: 1; display: block; height: 12px; }
+.m-pill .bar > span {
+  display: block; height: 100%; border-radius: 99px; transition: width .25s;
+  background: repeating-linear-gradient(-45deg, var(--mustard) 0 10px, #E0AE3A 10px 20px);
+}
+.m-pill .pct { font-size: 13px; color: var(--ink-2); white-space: nowrap; }
+
+/* a PC's folders, drawn as folders */
+.m-shelf { display: flex; flex-direction: column; gap: 22px; }
+.m .folder-name { font-size: 21px; }
+
+/* files: two columns of tiles; the selected one gets a coral outline */
+.m-grid { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 14px; }
+.m .ftile {
+  min-height: 132px; padding: 14px; border: 0; color: var(--ink); font: inherit; text-align: left; cursor: pointer;
+  transition: transform 80ms ease-out, box-shadow 80ms ease-out;
+}
+.m .ftile:hover { background: var(--surface); }
+.m .ftile:active { transform: translateY(3px); box-shadow: inset 0 1px 0 #ffffff14, 0 1px 0 var(--edge); }
+.m .ftile.sel { background: var(--surface-hi); outline: 2px solid var(--coral); outline-offset: 3px; }
+.m .ftile .tile { width: 44px; height: 44px; }
+.m .ftile .fname { font-size: 16px; }
+.m .ftile .fmeta { margin-top: auto; font-size: 13px; }
+.m-with-bar { padding-bottom: 190px; }
+
+/* the selected file's keys, raised from the bottom edge */
+.m-actbar {
+  position: fixed; left: 0; right: 0; bottom: 0; z-index: 30;
+  display: flex; flex-direction: column; gap: 14px; padding: 18px 18px 22px;
+  border-radius: var(--r-xl) var(--r-xl) 0 0; background: var(--surface);
+  box-shadow: inset 0 1px 0 #ffffff14, 0 -8px 24px #0007;
+  animation: rise .18s ease-out;
+}
+.m-act-head { display: flex; align-items: baseline; justify-content: space-between; gap: 12px; }
+.m-act-head .m-sub { flex: none; }
+.m-act-keys { display: flex; gap: 12px; }
+.m-act-keys .btn { min-height: 56px; font-size: 18px; }
+.m-act-keys .btn svg { width: 20px; height: 20px; }
+.m-play { flex: 1.3; }
+.m-save { flex: 1; }
+.m-open { width: 58px; height: 56px; }
 
 .m-empty { color: var(--muted); margin: 4px 2px; }
 .m-hint { color: var(--muted); font-size: 14px; margin: 2px; overflow-wrap: anywhere; }
 .m-hint strong { color: var(--ink-2); font-weight: 600; }
-.mobile .m-type { align-self: stretch; justify-content: center; min-height: 52px; border-radius: var(--r-md); font-size: 16px; --key-ink: var(--ink); }
+.mobile .m-type { width: 100%; min-height: 56px; font-size: 17px; flex: none; }
 .m-manual { display: flex; gap: 10px; }
 .m-manual input { flex: 1; min-width: 0; }
 
@@ -680,18 +736,9 @@ video { width: 100%; max-height: 68vh; background: #000; border-radius: var(--r-
 .m-sheet .error { margin: 0; }
 .m-sheet .dlg-actions { margin-top: 8px; }
 .m-sheet .dlg-actions .btn { flex: 1; }
-.m-sheet-head { display: flex; align-items: center; gap: 14px; padding: 2px 2px 14px; margin-bottom: 2px; border-bottom: 2px solid var(--edge); }
-.m-action {
-  display: flex; align-items: center; gap: 14px; width: 100%; min-height: 58px; padding: 10px 18px;
-  border-radius: var(--r-md); text-align: left; font: 700 16px var(--font);
-}
-.m-action span { display: flex; flex-direction: column; }
-.m-action small { font: 400 13px var(--font); color: var(--ink-2); }
-.m-action svg { width: 22px; height: 22px; }
-.m-action.primary { --key-bg: var(--coral); --key-ink: var(--on-color); --key-edge: var(--coral-edge); }
-.m-action.primary small { color: color-mix(in srgb, var(--on-color) 80%, transparent); }
-.m-cancel { margin-top: 4px; }
 .m-wide { width: 100%; }
+.m-sheet .dlg-title .tile { width: 40px; height: 40px; }
+.m-sheet .pw-field .pw-eye { width: 52px; height: 52px; border-radius: var(--r-md); }
 .m-or { text-align: center; color: var(--muted); font-size: 14px; margin-top: 8px !important; }
 
 /* full-screen panel: downloads (the QR scanner and the player are native Android screens) */
@@ -721,7 +768,7 @@ video { width: 100%; max-height: 68vh; background: #000; border-radius: var(--r-
    Keys still show they were pressed (the edge shrinks), without moving. */
 @media (prefers-reduced-motion: reduce) {
   *, *::before, *::after { transition-duration: 0s !important; animation: none !important; }
-  :is(.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-row, .m-action):active:not(:disabled),
+  :is(.btn, .icon-btn, .text-btn, .nav, .beacon, .m-icon, .m-scan, .m-chip):active:not(:disabled), .m .ftile:active,
   .crumb:active, .rail-pc:active, .rail-share:active,
   button.folder:active .folder-tab, button.folder:active .folder-body,
   .switch:active:not(:disabled) .knob { transform: none; }

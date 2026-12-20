@@ -188,7 +188,6 @@ pub mod icons {
     pub const REFRESH: &str = r#"<path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4"/>"#;
     pub const SIGNAL: &str = r#"<path d="M5 12.5a7 7 0 0 1 14 0M8 12.5a4 4 0 0 1 8 0"/><circle cx="12" cy="12.5" r="1.2"/>"#;
     pub const BACK: &str = r#"<path d="M15 6l-6 6 6 6"/>"#;
-    pub const CHEVRON: &str = r#"<path d="M9 6l6 6-6 6"/>"#;
     pub const DOWNLOAD: &str = r#"<path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/>"#;
     pub const SCAN: &str = r#"<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M8 8h3v3H8zM13 13h3v3h-3z"/>"#;
     pub const PLAY: &str = r#"<path d="M8 5v14l11-7z"/>"#;
@@ -230,12 +229,19 @@ pub fn PasswordInput(
 ) -> impl IntoView {
     let shown = RwSignal::new(false);
     let node_ref = node_ref.unwrap_or_default();
+    // Shown as text, a phone keyboard must not learn or correct it.
+    Effect::new(move |_| {
+        if let Some(el) = node_ref.get() {
+            let _ = el.set_attribute("autocorrect", "off");
+        }
+    });
     view! {
         <div class="pw-field">
             <input type=move || if shown.get() { "text" } else { "password" }
                 node_ref=node_ref
                 autocomplete=autocomplete.unwrap_or_else(|| "off".into())
                 spellcheck="false"
+                autocapitalize="off"
                 aria-label=label
                 placeholder=move || placeholder.get()
                 prop:value=move || value.get()

@@ -4,13 +4,13 @@
 //!   Home (scan the PC's QR code, or tap a PC found nearby)
 //!     → the PC's shared folders → password → files
 //!
-//! Tapping a file offers Play (the app's own player, which also handles MKV
-//! with Dolby or DTS sound), Open in another app and Download. Scanning and
-//! playing happen in native Android screens (src/lib.rs → R3Plugin.kt).
-//! Android's back button walks back through the same steps and leaves the
-//! app from Home.
+//! Tapping a file selects it and raises a bar with Play (the app's own
+//! player, which also handles MKV with Dolby or DTS sound), Save and Open in
+//! another app. Scanning and playing happen in native Android screens
+//! (src/lib.rs → R3Plugin.kt). Android's back button walks back through the
+//! same steps and leaves the app from Home.
 
-use std::time::Duration;
+use std::{collections::HashMap, time::Duration};
 
 use leptos::{html, prelude::*, task::spawn_local};
 
@@ -20,7 +20,7 @@ use crate::{
         LoginArgs, NoArgs, Probe, Progress, QrArgs, Scan, ShareInfo, TrustArgs,
     },
     connect::{apply_progress, DlState, Download},
-    util::{folder_class, human, icons, Fingerprint, Icon, Kind, KindTile},
+    util::{clock, folder_class, human, icons, Fingerprint, Icon, Kind, KindTile, PasswordInput},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -53,22 +53,35 @@ struct M {
     /// Local network permission: "granted", "prompt", "denied", or "" before the first check.
     net: RwSignal<String>,
     found: RwSignal<Vec<FoundServer>>,
+    /// The folders (with their ids, so their colours) of PCs this phone
+    /// trusts, read over the PC's checked connection. Discovery only gives
+    /// names, so a PC not trusted yet shows its folders without colours.
+    known: RwSignal<HashMap<String, Vec<ShareInfo>>>,
     searching: RwSignal<bool>,
     notice: RwSignal<String>,
     camera_blocked: RwSignal<bool>,
     busy: RwSignal<Option<String>>,
     addr: RwSignal<String>,
     shares: RwSignal<Vec<ShareInfo>>,
+    /// A folder chip tapped on Home: ask its password once the PC is open.
+    want: RwSignal<Option<String>>,
     trust: RwSignal<Option<Probe>>,
     login_for: RwSignal<Option<ShareInfo>>,
     login_error: RwSignal<String>,
     login_busy: RwSignal<bool>,
+    /// The PC that paused this phone after wrong passwords, and until when
+    /// (milliseconds, the phone's clock).
+    locked: RwSignal<Option<(String, f64)>>,
+    /// The time, once a second while a pause lasts.
+    now: RwSignal<f64>,
+    ticker: StoredValue<Option<IntervalHandle>>,
     conn: RwSignal<Option<u64>>,
     share_name: RwSignal<String>,
     path: RwSignal<String>,
     entries: RwSignal<Vec<Entry>>,
     loading: RwSignal<bool>,
-    sheet: RwSignal<Option<FileRef>>,
+    /// The file tapped last: the action bar shows what can be done with it.
+    picked: RwSignal<Option<FileRef>>,
     downloads: RwSignal<Vec<Download>>,
     show_downloads: RwSignal<bool>,
     saved_in: RwSignal<String>,
@@ -84,22 +97,27 @@ impl M {
             screen: RwSignal::new(Screen::Home),
             net: RwSignal::new(String::new()),
             found: RwSignal::new(Vec::new()),
+            known: RwSignal::new(HashMap::new()),
             searching: RwSignal::new(false),
             notice: RwSignal::new(String::new()),
             camera_blocked: RwSignal::new(false),
             busy: RwSignal::new(None),
             addr: RwSignal::new(String::new()),
             shares: RwSignal::new(Vec::new()),
+            want: RwSignal::new(None),
             trust: RwSignal::new(None),
             login_for: RwSignal::new(None),
             login_error: RwSignal::new(String::new()),
             login_busy: RwSignal::new(false),
+            locked: RwSignal::new(None),
+            now: RwSignal::new(js_sys::Date::now()),
+            ticker: StoredValue::new(None),
             conn: RwSignal::new(None),
             share_name: RwSignal::new(String::new()),
             path: RwSignal::new(String::new()),
             entries: RwSignal::new(Vec::new()),
             loading: RwSignal::new(false),
-            sheet: RwSignal::new(None),
+            picked: RwSignal::new(None),
             downloads: RwSignal::new(Vec::new()),
             show_downloads: RwSignal::new(false),
             saved_in: RwSignal::new(String::new()),
@@ -186,15 +204,47 @@ impl M {
         self.searching.set(true);
         spawn_local(async move {
             match call::<Vec<FoundServer>>("discover", NoArgs {}).await {
-                Ok(f) => self.found.set(f),
+                Ok(f) => {
+                    self.learn_folders(&f);
+                    self.found.set(f);
+                }
                 Err(e) => self.notice.set(self.explain(e)),
             }
             self.searching.set(false);
         });
     }
 
-    fn open_pc(self, addr: String) {
+    /// For trusted PCs whose folders changed, reads the folders (with ids)
+    /// over the PC's checked connection, so the chips get their colours.
+    fn learn_folders(self, found: &[FoundServer]) {
+        for f in found.iter().filter(|f| f.trusted) {
+            let mut names = f.shares.clone();
+            names.sort();
+            let same = self.known.with_untracked(|k| {
+                k.get(&f.addr).is_some_and(|list| {
+                    let mut have: Vec<String> = list.iter().map(|s| s.name.clone()).collect();
+                    have.sort();
+                    have == names
+                })
+            });
+            if same {
+                continue;
+            }
+            let addr = f.addr.clone();
+            spawn_local(async move {
+                if let Ok(list) = call::<Vec<ShareInfo>>("list_shares", AddrArgs { addr: addr.clone() }).await {
+                    self.known.update(|k| {
+                        k.insert(addr, list);
+                    });
+                }
+            });
+        }
+    }
+
+    /// Opens a PC; with `want`, then asks for that folder's password.
+    fn open_pc(self, addr: String, want: Option<String>) {
         self.notice.set(String::new());
+        self.want.set(want);
         self.busy.set(Some("Connecting…".into()));
         spawn_local(async move {
             match call::<Probe>("probe", AddrArgs { addr }).await {
@@ -219,14 +269,23 @@ impl M {
         });
     }
 
-    /// The PC's folders. With only one, its password box opens right away.
+    /// The PC's folders. With only one, or a folder chip tapped on Home, its
+    /// password box opens right away.
     async fn show_pc(self, addr: String) {
         self.leave().await;
+        let want = self.want.get_untracked();
+        self.want.set(None);
         match call::<Vec<ShareInfo>>("list_shares", AddrArgs { addr: addr.clone() }).await {
             Ok(shares) => {
-                self.addr.set(addr);
-                if let [only] = shares.as_slice() {
-                    self.ask_password(only.clone());
+                self.addr.set(addr.clone());
+                self.known.update(|k| {
+                    k.insert(addr, shares.clone());
+                });
+                let chosen = want.and_then(|w| shares.iter().find(|s| s.name == w).cloned());
+                match (chosen, shares.as_slice()) {
+                    (Some(s), _) => self.ask_password(s),
+                    (None, [only]) => self.ask_password(only.clone()),
+                    _ => {}
                 }
                 self.shares.set(shares);
                 self.go(Screen::Pc);
@@ -260,6 +319,7 @@ impl M {
     /// The QR code carries the PC's addresses and certificate fingerprint;
     /// the backend connects only if the PC shows exactly that certificate.
     fn connect_qr(self, text: String) {
+        self.want.set(None);
         self.busy.set(Some("Connecting…".into()));
         spawn_local(async move {
             match call::<String>("connect_qr", QrArgs { text }).await {
@@ -277,21 +337,59 @@ impl M {
         self.login_for.set(Some(share));
     }
 
+    /// Seconds left of a pause by the open PC, if any.
+    fn locked_secs(self) -> Option<u64> {
+        let now = self.now.get();
+        let addr = self.addr.get();
+        self.locked.with(|l| match l {
+            Some((a, until)) if *a == addr && *until > now => Some(((until - now) / 1000.0).ceil() as u64),
+            _ => None,
+        })
+    }
+
+    /// Starts the countdown; the clock ticks only while a pause lasts.
+    fn pause(self, addr: String, secs: u64) {
+        self.now.set(js_sys::Date::now());
+        self.locked.set(Some((addr, self.now.get_untracked() + secs as f64 * 1000.0)));
+        if self.ticker.with_value(Option::is_some) {
+            return;
+        }
+        let tick = move || {
+            self.now.set(js_sys::Date::now());
+            let over = self.locked.with_untracked(|l| l.as_ref().map_or(true, |(_, until)| *until <= js_sys::Date::now()));
+            if over {
+                self.locked.set(None);
+                if let Some(h) = self.ticker.get_value() {
+                    h.clear();
+                }
+                self.ticker.set_value(None);
+            }
+        };
+        if let Ok(h) = set_interval_with_handle(tick, Duration::from_secs(1)) {
+            self.ticker.set_value(Some(h));
+        }
+    }
+
     fn submit_password(self, password: String) {
         let Some(share) = self.login_for.get_untracked() else { return };
         self.login_busy.set(true);
         self.login_error.set(String::new());
         spawn_local(async move {
-            let args = LoginArgs { addr: self.addr.get_untracked(), share_id: share.id.clone(), password };
+            let addr = self.addr.get_untracked();
+            let args = LoginArgs { addr: addr.clone(), share_id: share.id.clone(), password };
             match api::login(args).await {
                 Ok(conn) => {
                     self.conn.set(Some(conn));
                     self.share_name.set(share.name);
                     self.login_for.set(None);
+                    self.locked.set(None);
                     self.entries.set(Vec::new());
                     self.browse(String::new());
                 }
-                Err(e) => self.login_error.set(e.text()),
+                Err(e) => match e.locked_secs {
+                    Some(secs) => self.pause(addr, secs),
+                    None => self.login_error.set(e.message),
+                },
             }
             self.login_busy.set(false);
         });
@@ -309,7 +407,10 @@ impl M {
         self.loading.set(true);
         spawn_local(async move {
             match call::<Vec<Entry>>("list_dir", ConnPathArgs { conn_id: conn, path: path.clone() }).await {
-                Ok(e) => {
+                Ok(mut e) => {
+                    // Folders first, then by name.
+                    e.sort_by(|a, b| b.is_dir.cmp(&a.is_dir).then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase())));
+                    self.picked.set(None);
                     self.path.set(path);
                     self.entries.set(e);
                     self.go(Screen::Files);
@@ -329,10 +430,15 @@ impl M {
 
     // ---------- files ----------
 
+    /// Tapping a file selects it; tapping it again lets go.
+    fn pick(self, f: FileRef) {
+        let same = self.picked.with_untracked(|p| p.as_ref().is_some_and(|p| p.path == f.path));
+        self.picked.set(if same { None } else { Some(f) });
+    }
+
     /// The app's own player, in a full-screen Android screen of its own.
     fn play(self, f: FileRef) {
         let Some(conn) = self.conn.get_untracked() else { return };
-        self.sheet.set(None);
         spawn_local(async move {
             if let Err(e) = call::<()>("play_native", ConnPathArgs { conn_id: conn, path: f.path }).await {
                 self.notice.set(e);
@@ -342,7 +448,6 @@ impl M {
 
     fn play_in_app(self, f: FileRef) {
         let Some(conn) = self.conn.get_untracked() else { return };
-        self.sheet.set(None);
         spawn_local(async move {
             if let Err(e) = call::<()>("open_in_app", ConnPathArgs { conn_id: conn, path: f.path }).await {
                 self.notice.set(e);
@@ -352,7 +457,7 @@ impl M {
 
     fn download(self, f: FileRef) {
         let Some(conn) = self.conn.get_untracked() else { return };
-        self.sheet.set(None);
+        self.picked.set(None);
         spawn_local(async move {
             let args = DownloadArgs { conn_id: conn, path: f.path.clone(), folder: None };
             match call::<String>("download", args).await {
@@ -362,7 +467,7 @@ impl M {
                         v.retain(|d| d.id != id);
                         v.insert(0, Download::new(id, f.name.clone(), dest));
                     });
-                    self.say(format!("Downloading {}", f.name));
+                    self.say(format!("Saving {}", f.name));
                 }
                 Err(e) => self.notice.set(e),
             }
@@ -373,8 +478,8 @@ impl M {
 
     /// Android's back button: close whatever is on top, else go one step back.
     fn back(self) {
-        if self.sheet.with_untracked(Option::is_some) {
-            self.sheet.set(None);
+        if self.picked.with_untracked(Option::is_some) {
+            self.picked.set(None);
         } else if self.login_for.with_untracked(Option::is_some) {
             self.login_for.set(None);
         } else if self.trust.with_untracked(Option::is_some) {
@@ -440,7 +545,7 @@ pub fn MobileApp() -> impl IntoView {
                 Screen::Pc => view! { <PcScreen m=m /> }.into_any(),
                 Screen::Files => view! { <Files m=m /> }.into_any(),
             }}
-            <FileSheet m=m />
+            <ActionBar m=m />
             <TrustSheet m=m />
             <PasswordSheet m=m />
             <DownloadsPanel m=m />
@@ -469,14 +574,21 @@ fn DownloadsButton(m: M) -> impl IntoView {
 
 /// Back arrow, title and subtitle, the downloads button on the right.
 #[component]
-fn TopBar(m: M, #[prop(into)] title: Signal<String>, #[prop(into)] sub: Signal<String>) -> impl IntoView {
+fn TopBar(
+    m: M,
+    #[prop(into)] title: Signal<String>,
+    #[prop(into)] sub: Signal<String>,
+    /// The title is a PC's address: smaller on small phones so it fits on one line.
+    #[prop(optional)]
+    addr: bool,
+) -> impl IntoView {
     view! {
         <header class="m-bar">
             <button class="m-icon" aria-label="Back" on:click=move |_| m.back()>
                 <Icon d=icons::BACK />
             </button>
             <div class="m-bar-text">
-                <span class="m-bar-title">{move || title.get()}</span>
+                <span class="m-bar-title" class:addr=addr>{move || title.get()}</span>
                 <span class="m-bar-sub">{move || sub.get()}</span>
             </div>
             <DownloadsButton m=m />
@@ -500,25 +612,26 @@ fn Notice(m: M) -> impl IntoView {
     }
 }
 
+/// While something downloads: the newest one, as a sunken pill. Tapping it
+/// opens Downloads.
 #[component]
-fn Row(
-    icon: &'static str,
-    /// The icon tile's classes: a file type (`t-video`) or a folder colour (`share fc3`).
-    #[prop(into)] tile: String,
-    #[prop(into)] name: String,
-    #[prop(into)] sub: String,
-    #[prop(optional)] chevron: bool,
-    on_tap: impl Fn() + 'static,
-) -> impl IntoView {
+fn DownloadPill(m: M) -> impl IntoView {
+    let current = move || m.downloads.with(|d| d.iter().find(|d| d.state.get() == DlState::Running).cloned());
     view! {
-        <button class="m-row" on:click=move |_| on_tap()>
-            <span class=format!("tile {tile}") aria-hidden="true"><Icon d=icon /></span>
-            <span class="m-main">
-                <span class="m-name">{name}</span>
-                {(!sub.is_empty()).then(|| view! { <span class="m-sub">{sub}</span> })}
-            </span>
-            {chevron.then(|| view! { <span class="m-chev"><Icon d=icons::CHEVRON /></span> })}
-        </button>
+        {move || current().map(|d| {
+            let (d1, d2) = (d.clone(), d.clone());
+            view! {
+                <button class="m-pill" aria-label="Downloads" on:click=move |_| m.show_downloads.set(true)>
+                    <span class="name">{d.name.clone()}</span>
+                    <span class="bar"><span style:width=move || format!("{}%", d1.percent().unwrap_or(0.0))></span></span>
+                    // Just the percentage: speed and time left are in Downloads.
+                    <span class="mono pct">{move || match d2.percent() {
+                        Some(p) => format!("{p:.0}%"),
+                        None => human(d2.done.get()),
+                    }}</span>
+                </button>
+            }
+        })}
     }
 }
 
@@ -559,37 +672,85 @@ fn NetCard(m: M) -> impl IntoView {
     }
 }
 
+/// A PC found on the Wi-Fi: its address, whether this phone trusts it, and
+/// its folders as chips. The card opens the PC; a chip goes straight to that
+/// folder's password.
+#[component]
+fn PcCard(m: M, f: FoundServer) -> impl IntoView {
+    let addr = f.addr.clone();
+    let a1 = addr.clone();
+    let chips = f
+        .shares
+        .iter()
+        .map(|name| {
+            let (a, n, n2) = (addr.clone(), name.clone(), name.clone());
+            // A colour only for folders read from a PC this phone trusts.
+            let class = {
+                let a = addr.clone();
+                let n = name.clone();
+                move || {
+                    m.known.with(|k| {
+                        let id = k.get(&a).and_then(|l| l.iter().find(|s| s.name == n).map(|s| s.id.clone()));
+                        match id {
+                            Some(id) => format!("m-chip {}", folder_class(&id)),
+                            None => "m-chip plain".to_string(),
+                        }
+                    })
+                }
+            };
+            view! {
+                <button class=class on:click=move |_| m.open_pc(a.clone(), Some(n.clone()))>{n2}</button>
+            }
+        })
+        .collect_view();
+    view! {
+        <div class="m-pc">
+            <button class="m-pc-open" on:click=move |_| m.open_pc(a1.clone(), None)>
+                <span class="m-pc-addr mono">{addr.clone()}</span>
+                {if f.trusted {
+                    view! { <span class="tag trusted">"Trusted"</span> }.into_any()
+                } else {
+                    view! { <span class="tag new">"New"</span> }.into_any()
+                }}
+            </button>
+            {(!f.shares.is_empty()).then(|| view! { <div class="m-chips">{chips}</div> })}
+        </div>
+    }
+}
+
 #[component]
 fn Home(m: M) -> impl IntoView {
     let typing = RwSignal::new(false);
     let manual = RwSignal::new(String::new());
+    let input: NodeRef<html::Input> = NodeRef::new();
+    Effect::new(move |_| {
+        if typing.get() {
+            if let Some(el) = input.get() {
+                let _ = el.focus();
+            }
+        }
+    });
 
     let pcs = move || {
         let found = m.found.get();
         if found.is_empty() {
-            let text = if m.searching.get() {
-                "Looking for PCs on this Wi-Fi…"
-            } else if m.net.get() != "granted" {
-                ""
-            } else {
-                "No PCs found yet. Check that the PC is sharing and this phone is on the same Wi-Fi, or scan its QR code."
-            };
-            return (!text.is_empty()).then(|| view! { <p class="m-empty">{text}</p> }).into_any();
+            if m.searching.get() || m.net.get() != "granted" {
+                return ().into_any();
+            }
+            return view! {
+                <div class="m-help">
+                    <strong>"No PCs found yet"</strong>
+                    <p>"The phone and the PC need to be on the same Wi-Fi, not a guest network, and the PC needs to be sharing."</p>
+                    <p>"Still nothing? On the PC, run Allow-LAN-Access.cmd once, or scan its QR code."</p>
+                </div>
+            }
+            .into_any();
         }
-        found
-            .into_iter()
-            .map(|f| {
-                let name = if f.shares.is_empty() { format!("PC at {}", f.addr) } else { f.shares.join(", ") };
-                let sub = if f.trusted { format!("{}  ·  Trusted", f.addr) } else { f.addr.clone() };
-                let addr = f.addr.clone();
-                view! { <Row icon=icons::PC tile="t-pc" name=name sub=sub chevron=true on_tap=move || m.open_pc(addr.clone()) /> }
-            })
-            .collect_view()
-            .into_any()
+        found.into_iter().map(|f| view! { <PcCard m=m f=f /> }).collect_view().into_any()
     };
 
     view! {
-        <header class="m-bar">
+        <header class="m-bar m-home-bar">
             <span class="logo">"R3"</span>
             <div class="m-bar-text"><span class="m-bar-title">"R3-Drive"</span></div>
             <DownloadsButton m=m />
@@ -599,30 +760,38 @@ fn Home(m: M) -> impl IntoView {
             <button class="m-scan" on:click=move |_| m.scan()>
                 <Icon d=icons::SCAN />
                 <span>
-                    <strong>"Scan QR code"</strong>
-                    <span>"The code on the sharing PC's screen"</span>
+                    <strong>"Scan the PC's code"</strong>
+                    <span>"It's on the PC's Share screen"</span>
                 </span>
             </button>
             <Notice m=m />
 
             <div class="m-section">
-                <h2>"PCs nearby"</h2>
-                <button class="m-icon" aria-label="Search again" disabled=move || m.searching.get()
-                    on:click=move |_| m.search()>
-                    <Icon d=icons::REFRESH />
-                </button>
+                <h2>"Nearby PCs"</h2>
+                <Show
+                    when=move || m.searching.get()
+                    fallback=move || view! {
+                        <button class="m-icon" aria-label="Search again" on:click=move |_| m.search()>
+                            <Icon d=icons::REFRESH />
+                        </button>
+                    }
+                >
+                    <span class="m-searching" role="status">"Searching…"</span>
+                </Show>
             </div>
             <div class="m-list">{pcs}</div>
 
+            <div class="m-grow"></div>
+            <DownloadPill m=m />
             {move || if typing.get() {
                 view! {
                     <form class="m-manual" on:submit=move |ev| {
                         ev.prevent_default();
                         let a = manual.get_untracked().trim().to_string();
-                        if !a.is_empty() { m.open_pc(a); }
+                        if !a.is_empty() { m.open_pc(a, None); }
                     }>
-                        <input placeholder="PC address, e.g. 192.168.0.181" inputmode="decimal" autocomplete="off"
-                            spellcheck="false" enterkeyhint="go" aria-label="PC address"
+                        <input node_ref=input placeholder="e.g. 192.168.0.181" inputmode="decimal" autocomplete="off"
+                            spellcheck="false" enterkeyhint="go" aria-label="The PC's address"
                             prop:value=move || manual.get()
                             on:input=move |ev| manual.set(event_target_value(&ev)) />
                         <button class="btn primary">"Connect"</button>
@@ -630,7 +799,7 @@ fn Home(m: M) -> impl IntoView {
                 }.into_any()
             } else {
                 view! {
-                    <button class="text-btn m-type" on:click=move |_| typing.set(true)>"Type the PC's address instead"</button>
+                    <button class="btn m-type" on:click=move |_| typing.set(true)>"Type the PC's address"</button>
                 }.into_any()
             }}
         </main>
@@ -650,21 +819,28 @@ fn PcScreen(m: M) -> impl IntoView {
             .into_iter()
             .map(|s| {
                 let name = s.name.clone();
-                let tile = format!("share {}", folder_class(&s.id));
+                let class = format!("folder pick {}", folder_class(&s.id));
                 view! {
-                    <Row icon=icons::FOLDER tile=tile name=name sub="Needs its password" chevron=true
-                        on_tap=move || m.ask_password(s.clone()) />
+                    <button class=class on:click=move |_| m.ask_password(s.clone())>
+                        <span class="folder-tab" aria-hidden="true"></span>
+                        <span class="folder-body">
+                            <span class="folder-name">{name}</span>
+                            <span class="folder-meta">"Needs its password"</span>
+                        </span>
+                    </button>
                 }
             })
             .collect_view()
             .into_any()
     };
     view! {
-        <TopBar m=m title=Signal::derive(move || m.addr.get()) sub="Shared folders" />
+        <TopBar m=m title=Signal::derive(move || m.addr.get()) sub="Shared folders" addr=true />
         <main class="m-body">
             <Notice m=m />
-            <div class="m-list">{list}</div>
+            <div class="m-shelf">{list}</div>
             <p class="m-hint">"The PC's owner tells you each folder's password."</p>
+            <div class="m-grow"></div>
+            <DownloadPill m=m />
         </main>
     }
 }
@@ -680,16 +856,17 @@ fn Files(m: M) -> impl IntoView {
             None => m.share_name.get(),
         }
     });
+    // Where this folder is: "PC, Share" at the top, then the folders above.
     let sub = Signal::derive(move || {
         let path = m.path.get();
-        if path.is_empty() {
-            format!("on {}", m.addr.get())
-        } else {
-            format!("{} / {}", m.share_name.get(), path)
+        match path.rsplit_once('/') {
+            _ if path.is_empty() => m.addr.get(),
+            Some((above, _)) => format!("{}, {}", m.share_name.get(), above.replace('/', " › ")),
+            None => format!("{}, {}", m.addr.get(), m.share_name.get()),
         }
     });
 
-    let rows = move || {
+    let tiles = move || {
         let path = m.path.get();
         let entries = m.entries.get();
         if entries.is_empty() {
@@ -700,20 +877,21 @@ fn Files(m: M) -> impl IntoView {
             .into_iter()
             .map(|e| {
                 let full = if path.is_empty() { e.name.clone() } else { format!("{path}/{}", e.name) };
-                if e.is_dir {
-                    view! {
-                        <Row icon=icons::FOLDER tile="t-folder" name=e.name.clone() sub="" chevron=true
-                            on_tap=move || m.browse(full.clone()) />
-                    }
-                    .into_any()
-                } else {
-                    let kind = Kind::of(&e.name, false);
-                    let f = FileRef { path: full, name: e.name.clone(), size: e.size };
-                    view! {
-                        <Row icon=kind.icon() tile=kind.class() name=e.name.clone() sub=human(e.size)
-                            on_tap=move || m.sheet.set(Some(f.clone())) />
-                    }
-                    .into_any()
+                let kind = Kind::of(&e.name, e.is_dir);
+                let meta = if e.is_dir { "Folder".to_string() } else { human(e.size) };
+                let sel = {
+                    let p = full.clone();
+                    move || m.picked.with(|x| x.as_ref().is_some_and(|x| x.path == p))
+                };
+                let (dir, name) = (e.is_dir, e.name.clone());
+                let f = FileRef { path: full.clone(), name: e.name.clone(), size: e.size };
+                view! {
+                    <button class="ftile" class:sel=sel.clone() aria-pressed=move || (!dir).then(|| sel().to_string())
+                        on:click=move |_| if dir { m.browse(full.clone()) } else { m.pick(f.clone()) }>
+                        <KindTile kind=kind />
+                        <span class="fname">{name}</span>
+                        <span class="fmeta" class:mono=!dir>{meta}</span>
+                    </button>
                 }
             })
             .collect_view()
@@ -722,47 +900,41 @@ fn Files(m: M) -> impl IntoView {
 
     view! {
         <TopBar m=m title=title sub=sub />
-        <main class="m-body" class:m-dim=move || m.loading.get()>
+        <main class="m-body" class:m-dim=move || m.loading.get() class:m-with-bar=move || m.picked.with(Option::is_some)>
             <Notice m=m />
-            <div class="m-list m-files">{rows}</div>
+            <div class="m-grid">{tiles}</div>
         </main>
     }
 }
 
-/// What to do with a tapped file.
+/// The selected file, raised from the bottom: Play, Save, Open in another app.
 #[component]
-fn FileSheet(m: M) -> impl IntoView {
+fn ActionBar(m: M) -> impl IntoView {
     move || {
-        m.sheet.get().map(|f| {
-            let kind = Kind::of(&f.name, false);
-            let media = kind.playable();
+        m.picked.get().map(|f| {
+            let media = Kind::of(&f.name, false).playable();
             let (f1, f2, f3) = (f.clone(), f.clone(), f.clone());
             view! {
-                <div class="overlay m-overlay">
-                    <div class="m-scrim" on:click=move |_| m.sheet.set(None)></div>
-                    <div class="m-sheet" role="dialog" aria-modal="true">
-                        <div class="m-sheet-head">
-                            <KindTile kind=kind />
-                            <div class="m-main">
-                                <span class="m-name">{f.name.clone()}</span>
-                                <span class="m-sub">{human(f.size)}</span>
-                            </div>
-                        </div>
+                <div class="m-actbar" role="region" aria-label="Selected file">
+                    <div class="m-act-head">
+                        <span class="m-name">{f.name.clone()}</span>
+                        <span class="mono m-sub">{human(f.size)}</span>
+                    </div>
+                    <div class="m-act-keys">
                         {media.then(|| view! {
-                            <button class="m-action primary" on:click=move |_| m.play(f1.clone())>
-                                <Icon d=icons::PLAY />
-                                <span>"Play"<small>"Streams from the PC, starts right away"</small></span>
-                            </button>
-                            <button class="m-action" on:click=move |_| m.play_in_app(f2.clone())>
-                                <Icon d=icons::OPEN_APP />
-                                <span>"Open in another app"<small>"VLC or another player on this phone"</small></span>
+                            <button class="btn primary m-play" on:click=move |_| m.play(f1.clone())>
+                                <Icon d=icons::PLAY />"Play"
                             </button>
                         })}
-                        <button class="m-action" class:primary=!media on:click=move |_| m.download(f3.clone())>
-                            <Icon d=icons::DOWNLOAD />
-                            <span>"Download"<small>"Save it on this phone"</small></span>
+                        <button class="btn save m-save" on:click=move |_| m.download(f2.clone())>
+                            <Icon d=icons::DOWNLOAD />"Save"
                         </button>
-                        <button class="btn m-cancel" on:click=move |_| m.sheet.set(None)>"Cancel"</button>
+                        {media.then(|| view! {
+                            <button class="m-icon m-open" aria-label="Open in another app, like VLC"
+                                title="Open in another app" on:click=move |_| m.play_in_app(f3.clone())>
+                                <Icon d=icons::OPEN_APP />
+                            </button>
+                        })}
                     </div>
                 </div>
             }
@@ -770,30 +942,34 @@ fn FileSheet(m: M) -> impl IntoView {
     }
 }
 
-// ---------- dialogs ----------
+// ---------- sheets ----------
 
 /// First visit to a PC found nearby: check its fingerprint, or scan its QR
 /// code (which checks it automatically).
 #[component]
 fn TrustSheet(m: M) -> impl IntoView {
     let fp = Signal::derive(move || m.trust.with(|t| t.as_ref().map(|p| p.fingerprint.clone()).unwrap_or_default()));
+    let cancel = move || {
+        m.want.set(None);
+        m.trust.set(None);
+    };
     view! {
         <Show when=move || m.trust.with(Option::is_some)>
             <div class="overlay m-overlay">
-                <div class="m-scrim" on:click=move |_| m.trust.set(None)></div>
-                <div class="m-sheet" role="dialog" aria-modal="true">
-                    <h2>"Is this the right PC?"</h2>
+                <div class="m-scrim" on:click=move |_| cancel()></div>
+                <div class="m-sheet" role="dialog" aria-modal="true" aria-labelledby="m-trust-title">
+                    <h2 id="m-trust-title">"Is this the right PC?"</h2>
                     <Show when=move || m.trust.with(|t| t.as_ref().is_some_and(|p| p.changed))>
                         <p class="warn">"This PC looks different from last time. Only continue if its owner reinstalled or reset R3-Drive."</p>
                     </Show>
-                    <p>"The quickest way to be sure: scan the QR code on the PC's Share page."</p>
-                    <button class="btn primary m-wide" on:click=move |_| { m.trust.set(None); m.scan(); }>
-                        "Scan QR code"
+                    <p>"The quickest way to be sure: scan the QR code on the PC's Share screen."</p>
+                    <button class="btn primary m-wide" on:click=move |_| { cancel(); m.scan(); }>
+                        <Icon d=icons::SCAN />"Scan the PC's code"
                     </button>
                     <p class="m-or">"or check that every tile matches the PC's screen"</p>
                     <Fingerprint fp=fp />
                     <div class="dlg-actions">
-                        <button class="btn" on:click=move |_| m.trust.set(None)>"Cancel"</button>
+                        <button class="btn" on:click=move |_| cancel()>"Cancel"</button>
                         <button class="btn" on:click=move |_| m.confirm_trust()>"They match"</button>
                     </div>
                 </div>
@@ -809,6 +985,7 @@ fn PasswordSheet(m: M) -> impl IntoView {
     // Focus the box whenever it opens, and empty it after each try.
     Effect::new(move |_| {
         m.login_error.track();
+        m.locked.track();
         if m.login_for.with(Option::is_some) {
             password.set(String::new());
             if let Some(el) = input.get() {
@@ -816,23 +993,44 @@ fn PasswordSheet(m: M) -> impl IntoView {
             }
         }
     });
+    let locked = move || m.locked_secs();
+    let tile = move || {
+        m.login_for.with(|s| {
+            s.as_ref().map(|s| {
+                let class = format!("tile share {}", folder_class(&s.id));
+                view! { <span class=class aria-hidden="true"><Icon d=icons::FOLDER /></span> }
+            })
+        })
+    };
     view! {
         <Show when=move || m.login_for.with(Option::is_some)>
             <div class="overlay m-overlay">
                 <div class="m-scrim" on:click=move |_| m.login_for.set(None)></div>
-                <form class="m-sheet" role="dialog" aria-modal="true" on:submit=move |ev| {
+                <form class="m-sheet" role="dialog" aria-modal="true" aria-labelledby="m-pw-title" on:submit=move |ev| {
                     ev.prevent_default();
-                    m.submit_password(password.get_untracked());
+                    if locked().is_some() || m.login_busy.get_untracked() || password.with_untracked(String::is_empty) {
+                        return;
+                    }
+                    // Hand it over and forget it here.
+                    let typed = password.get_untracked();
+                    password.set(String::new());
+                    m.submit_password(typed);
                 }>
-                    <h2>"Open "{move || m.login_for.with(|s| s.as_ref().map(|s| s.name.clone()).unwrap_or_default())}</h2>
+                    <div class="dlg-title">
+                        {tile}
+                        <h2 id="m-pw-title">"Open "{move || m.login_for.with(|s| s.as_ref().map(|s| s.name.clone()).unwrap_or_default())}</h2>
+                    </div>
                     <p class="muted">"Type the password the PC's owner told you."</p>
-                    <input type="password" autocomplete="off" aria-label="Password" enterkeyhint="go" node_ref=input
-                        prop:value=move || password.get()
-                        on:input=move |ev| password.set(event_target_value(&ev)) />
-                    <p class="error" role="alert">{move || m.login_error.get()}</p>
+                    <PasswordInput value=password placeholder="Password" label="Password" node_ref=input />
+                    {move || match locked() {
+                        Some(secs) => view! {
+                            <p class="warn" role="alert">"Too many wrong passwords. Try again in "<span class="mono">{clock(secs)}</span></p>
+                        }.into_any(),
+                        None => view! { <p class="error" role="alert">{move || m.login_error.get()}</p> }.into_any(),
+                    }}
                     <div class="dlg-actions">
                         <button type="button" class="btn" on:click=move |_| m.login_for.set(None)>"Cancel"</button>
-                        <button class="btn primary" disabled=move || m.login_busy.get()>
+                        <button class="btn primary" disabled=move || m.login_busy.get() || locked().is_some()>
                             {move || if m.login_busy.get() { "Checking…" } else { "Open" }}
                         </button>
                     </div>
@@ -858,30 +1056,31 @@ fn DownloadsPanel(m: M) -> impl IntoView {
                 <main class="m-body">
                     <p class="m-hint">"Saved to "<strong>{move || m.saved_in.get()}</strong>". Open them from your Files app."</p>
                     <Show when=move || m.downloads.with(Vec::is_empty)>
-                        <p class="m-empty">"Files you download appear here."</p>
+                        <p class="m-empty">"Files you save appear here."</p>
                     </Show>
                     <div class="m-list">
                         <For each=move || m.downloads.get() key=|d| d.id.clone() children=move |d| {
-                            let (done, total, state) = (d.done, d.total, d.state);
-                            let pct = move || match (state.get(), total.get()) {
-                                (DlState::Done, _) => 100.0,
-                                (_, Some(t)) if t > 0 => (done.get() as f64 / t as f64 * 100.0).min(100.0),
-                                _ => 0.0,
-                            };
+                            let (d1, d2, d3) = (d.clone(), d.clone(), d.clone());
                             view! {
                                 <div class="m-dl"
-                                    class:done=move || state.get() == DlState::Done
-                                    class:failed=move || matches!(state.get(), DlState::Failed(_))>
+                                    class:done=move || d1.state.get() == DlState::Done
+                                    class:failed=move || matches!(d1.state.get(), DlState::Failed(_))>
                                     <span class="m-name">{d.name.clone()}</span>
-                                    <div class="bar"><div style:width=move || format!("{}%", pct())></div></div>
-                                    <span class="m-sub">{move || match state.get() {
-                                        DlState::Done => format!("Done, {}", human(done.get())),
+                                    <div class="bar"><div style:width=move || format!("{}%", d2.percent().unwrap_or(0.0))></div></div>
+                                    <span class="m-sub">{move || match d3.state.get() {
+                                        DlState::Done => format!("Done, {}", human(d3.done.get())),
                                         DlState::Failed(e) => format!("Failed: {e}"),
-                                        DlState::Running => match total.get() {
-                                            Some(t) => format!("{:.0}% of {}", pct(), human(t)),
-                                            None if done.get() > 0 => human(done.get()),
-                                            None => "Starting…".to_string(),
-                                        },
+                                        DlState::Running => {
+                                            let amount = match (d3.percent(), d3.total.get()) {
+                                                (Some(p), Some(t)) => format!("{p:.0}% of {}", human(t)),
+                                                _ if d3.done.get() > 0 => human(d3.done.get()),
+                                                _ => "Starting…".to_string(),
+                                            };
+                                            match d3.speed_text() {
+                                                Some(s) => format!("{amount}, {s}"),
+                                                None => amount,
+                                            }
+                                        }
                                     }}</span>
                                 </div>
                             }

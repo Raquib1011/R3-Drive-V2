@@ -1,6 +1,7 @@
 package com.raquib.r3drive
 
 import android.Manifest
+import android.animation.ValueAnimator
 import android.content.Context
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -9,7 +10,10 @@ import android.graphics.Color
 import android.graphics.Paint
 import android.graphics.Path
 import android.graphics.RectF
+import android.graphics.Typeface
 import android.graphics.drawable.GradientDrawable
+import android.graphics.drawable.LayerDrawable
+import android.graphics.drawable.StateListDrawable
 import android.os.Build
 import android.os.Bundle
 import android.util.Size
@@ -17,6 +21,7 @@ import android.util.TypedValue
 import android.view.Gravity
 import android.view.HapticFeedbackConstants
 import android.view.View
+import android.view.animation.LinearInterpolator
 import android.widget.Button
 import android.widget.FrameLayout
 import android.widget.TextView
@@ -54,6 +59,12 @@ import kotlin.math.min
 class ScanActivity : ComponentActivity() {
 
   companion object {
+    // The app's colours (crates/r3-ui/style.css).
+    private val CORAL = Color.rgb(0xFF, 0x6B, 0x4A)
+    private val CORAL_EDGE = Color.rgb(0x9E, 0x3A, 0x24)
+    private val ON_COLOR = Color.rgb(0x24, 0x22, 0x1F)
+    private val INK = Color.rgb(0xF4, 0xEF, 0xE6)
+
     const val EXTRA_TEXT = "text"
     const val EXTRA_ERROR = "error"
     /** The camera permission was refused and Android won't ask again. */
@@ -110,6 +121,25 @@ class ScanActivity : ComponentActivity() {
   private fun dp(v: Int): Int =
     TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_DIP, v.toFloat(), resources.displayMetrics).toInt()
 
+  /**
+   * The app's coral key (style.css --coral on its --coral-edge): a face on a
+   * darker edge, pressed down onto the edge while touched.
+   */
+  private fun coralKey(): StateListDrawable {
+    fun shape(color: Int) = GradientDrawable().apply {
+      cornerRadius = dp(16).toFloat()
+      setColor(color)
+    }
+    fun key(faceTop: Int, faceBottom: Int) = LayerDrawable(arrayOf(shape(CORAL_EDGE), shape(CORAL))).apply {
+      setLayerInset(0, 0, faceTop, 0, 0)
+      setLayerInset(1, 0, faceTop, 0, faceBottom)
+    }
+    return StateListDrawable().apply {
+      addState(intArrayOf(android.R.attr.state_pressed), key(dp(4), dp(1)))
+      addState(intArrayOf(), key(0, dp(5)))
+    }
+  }
+
   private fun buildLayout(): View {
     val root = FrameLayout(this)
     root.setBackgroundColor(Color.BLACK)
@@ -124,8 +154,9 @@ class ScanActivity : ComponentActivity() {
 
     tip = TextView(this).apply {
       text = "Point the camera at the QR code on the sharing PC"
-      setTextColor(Color.WHITE)
+      setTextColor(INK)
       textSize = 17f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
       gravity = Gravity.CENTER
       setPadding(dp(24), dp(16), dp(24), dp(16))
     }
@@ -134,14 +165,14 @@ class ScanActivity : ComponentActivity() {
     val cancel = Button(this).apply {
       text = "Cancel"
       isAllCaps = false
-      textSize = 16f
-      // The app's accent colour (style.css --accent / --accent-ink).
-      setTextColor(Color.rgb(0x0b, 0x12, 0x30))
-      background = GradientDrawable().apply {
-        cornerRadius = dp(24).toFloat()
-        setColor(Color.rgb(0x7c, 0x9c, 0xff))
-      }
-      setPadding(dp(32), dp(12), dp(32), dp(12))
+      textSize = 17f
+      typeface = Typeface.create(Typeface.DEFAULT, Typeface.BOLD)
+      setTextColor(ON_COLOR)
+      background = coralKey()
+      stateListAnimator = null // no Material shadow: the key has its own edge
+      minWidth = dp(200)
+      minHeight = dp(60)
+      setPadding(dp(32), dp(10), dp(32), dp(14))
       setOnClickListener {
         setResult(RESULT_CANCELED)
         finish()
@@ -243,29 +274,82 @@ class ScanActivity : ComponentActivity() {
     }
   }
 
-  /** Dims the camera picture except for a square in the middle. */
+  /**
+   * Dims the camera picture except for a square in the middle, marks the
+   * square's corners with coral brackets, and sweeps a thin coral line down
+   * it. The line stays still when Android's animations are turned off
+   * (Settings › Accessibility › Remove animations).
+   */
   private class FrameOverlay(context: Context) : View(context) {
-    private val dim = Paint().apply { color = Color.argb(150, 0, 0, 0) }
-    private val edge = Paint(Paint.ANTI_ALIAS_FLAG).apply {
-      color = Color.WHITE
+    private val density = context.resources.displayMetrics.density
+    private val dim = Paint().apply { color = Color.argb(170, 0x24, 0x22, 0x1F) }
+    private val bracket = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = CORAL
       style = Paint.Style.STROKE
-      strokeWidth = 3f * context.resources.displayMetrics.density
+      strokeWidth = 6f * density
+      strokeCap = Paint.Cap.ROUND
+      strokeJoin = Paint.Join.ROUND
+    }
+    private val line = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+      color = CORAL
+      strokeWidth = 2.5f * density
+      strokeCap = Paint.Cap.ROUND
     }
     private val hole = Path()
+    private val corners = Path()
     private val box = RectF()
+    /** Where the line is: 0 at the top of the square, 1 at the bottom. */
+    private var sweep = 0.5f
+    private val animator: ValueAnimator? =
+      if (ValueAnimator.areAnimatorsEnabled()) {
+        ValueAnimator.ofFloat(0.06f, 0.94f).apply {
+          duration = 2200
+          repeatCount = ValueAnimator.INFINITE
+          repeatMode = ValueAnimator.REVERSE
+          interpolator = LinearInterpolator()
+          addUpdateListener {
+            sweep = it.animatedValue as Float
+            invalidate()
+          }
+        }
+      } else {
+        null
+      }
+
+    override fun onAttachedToWindow() {
+      super.onAttachedToWindow()
+      animator?.start()
+    }
+
+    override fun onDetachedFromWindow() {
+      animator?.cancel()
+      super.onDetachedFromWindow()
+    }
 
     override fun onDraw(canvas: Canvas) {
       val side = min(width, height) * 0.7f
       val left = (width - side) / 2f
       val top = (height - side) / 2f
       box.set(left, top, left + side, top + side)
-      val r = 16f * resources.displayMetrics.density
+      val r = 20f * density
       hole.reset()
       hole.fillType = Path.FillType.EVEN_ODD
       hole.addRect(0f, 0f, width.toFloat(), height.toFloat(), Path.Direction.CW)
       hole.addRoundRect(box, r, r, Path.Direction.CW)
       canvas.drawPath(hole, dim)
-      canvas.drawRoundRect(box, r, r, edge)
+
+      // Four L-shaped brackets on the corners of the square.
+      val arm = 34f * density
+      corners.reset()
+      corners.moveTo(box.left, box.top + arm); corners.lineTo(box.left, box.top); corners.lineTo(box.left + arm, box.top)
+      corners.moveTo(box.right - arm, box.top); corners.lineTo(box.right, box.top); corners.lineTo(box.right, box.top + arm)
+      corners.moveTo(box.right, box.bottom - arm); corners.lineTo(box.right, box.bottom); corners.lineTo(box.right - arm, box.bottom)
+      corners.moveTo(box.left + arm, box.bottom); corners.lineTo(box.left, box.bottom); corners.lineTo(box.left, box.bottom - arm)
+      canvas.drawPath(corners, bracket)
+
+      val inset = 18f * density
+      val y = box.top + side * sweep
+      canvas.drawLine(box.left + inset, y, box.right - inset, y, line)
     }
   }
 }
