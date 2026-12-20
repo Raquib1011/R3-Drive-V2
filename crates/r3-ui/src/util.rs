@@ -43,28 +43,123 @@ pub fn with_hint(msg: String) -> String {
     }
 }
 
+// ---------- folder colours ----------
+
+/// A shared folder's colour, 1 to 6 (CSS classes `.fc1` to `.fc6`): the first
+/// byte of the share's id, modulo 6. The sharing PC and every device that
+/// connects work it out from the id they already have, so a folder has the
+/// same colour everywhere without anything new on the network.
+pub fn folder_colour(id: &str) -> u8 {
+    let first: String = id.trim().chars().take(2).collect();
+    u8::from_str_radix(&first, 16).map(|b| b % 6 + 1).unwrap_or(1)
+}
+
+/// `fc1` to `fc6`: sets `--fc` (the colour) and `--fc-edge` (its edge).
+pub fn folder_class(id: &str) -> String {
+    format!("fc{}", folder_colour(id))
+}
+
+// ---------- file types ----------
+
+/// What a file is, for its icon tile and for whether it can be played.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Kind {
+    Folder,
+    Video,
+    Image,
+    Audio,
+    Text,
+    Other,
+}
+
+const VIDEO_EXT: &[&str] = &[
+    "mp4", "m4v", "webm", "mov", "mkv", "avi", "wmv", "flv", "ts", "m2ts", "mts", "mpg", "mpeg", "3gp", "ogv",
+];
+const AUDIO_EXT: &[&str] = &["mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "flac", "wma", "alac", "aiff"];
+const IMAGE_EXT: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff"];
+const TEXT_EXT: &[&str] = &[
+    "txt", "md", "srt", "ass", "ssa", "vtt", "sub", "nfo", "log", "csv", "json", "xml", "ini", "cfg", "yaml", "yml",
+    "toml", "pdf", "doc", "docx", "odt", "rtf",
+];
+
+impl Kind {
+    pub fn of(name: &str, is_dir: bool) -> Self {
+        if is_dir {
+            return Kind::Folder;
+        }
+        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        let is = |list: &[&str]| list.contains(&ext.as_str());
+        if is(VIDEO_EXT) {
+            Kind::Video
+        } else if is(AUDIO_EXT) {
+            Kind::Audio
+        } else if is(IMAGE_EXT) {
+            Kind::Image
+        } else if is(TEXT_EXT) {
+            Kind::Text
+        } else {
+            Kind::Other
+        }
+    }
+
+    /// Video and sound can be streamed (Play).
+    pub fn playable(self) -> bool {
+        matches!(self, Kind::Video | Kind::Audio)
+    }
+
+    pub fn icon(self) -> &'static str {
+        match self {
+            Kind::Folder => icons::FOLDER,
+            Kind::Video => icons::VIDEO,
+            Kind::Image => icons::IMAGE,
+            Kind::Audio => icons::AUDIO,
+            Kind::Text => icons::TEXT,
+            Kind::Other => icons::FILE,
+        }
+    }
+
+    /// CSS class of its icon tile (style.css: `.tile.t-*`).
+    pub fn class(self) -> &'static str {
+        match self {
+            Kind::Folder => "t-folder",
+            Kind::Video => "t-video",
+            Kind::Image => "t-image",
+            Kind::Audio => "t-audio",
+            Kind::Text => "t-text",
+            Kind::Other => "t-other",
+        }
+    }
+}
+
+/// The coloured square with a file's type icon.
+#[component]
+pub fn KindTile(kind: Kind) -> impl IntoView {
+    view! { <span class=format!("tile {}", kind.class()) aria-hidden="true"><Icon d=kind.icon() /></span> }
+}
+
 // ---------- icons (fixed SVG markup, never user data) ----------
 
+/// 24px line icons, drawn with a 2px stroke (style.css `svg`).
 pub mod icons {
-    pub const SHARE: &str = r#"<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/><path d="M12 15.5v-5m-2.2 2.2L12 10.5l2.2 2.2"/>"#;
-    pub const PC: &str = r#"<rect x="3.5" y="5" width="17" height="11" rx="2"/><path d="M8 19.5h8M12 16v3.5"/>"#;
-    pub const FOLDER: &str = r#"<path d="M4 7.5A2.5 2.5 0 0 1 6.5 5H10l2 2h5.5A2.5 2.5 0 0 1 20 9.5v7a2.5 2.5 0 0 1-2.5 2.5h-11A2.5 2.5 0 0 1 4 16.5z"/>"#;
-    pub const FILE: &str = r#"<path d="M7 3.5h6.5L18 8v11a1.5 1.5 0 0 1-1.5 1.5h-9A1.5 1.5 0 0 1 6 19V5a1.5 1.5 0 0 1 1-1.5z"/><path d="M13 3.5V8h5"/>"#;
-    pub const VIDEO: &str = r#"<rect x="3.5" y="6" width="12" height="12" rx="2"/><path d="M15.5 10.5l5-3v9l-5-3"/>"#;
-    pub const AUDIO: &str = r#"<path d="M9 17.5V6l10-2v11.5"/><circle cx="6.5" cy="17.5" r="2.5"/><circle cx="16.5" cy="15.5" r="2.5"/>"#;
-    pub const IMAGE: &str = r#"<rect x="3.5" y="4.5" width="17" height="15" rx="2"/><circle cx="9" cy="10" r="1.6"/><path d="M20.5 16l-5-5-9 8.5"/>"#;
+    pub const SHARE: &str = r#"<path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/>"#;
+    pub const PC: &str = r#"<path d="M4 5h16v11H4zM9 20h6M12 16v4"/>"#;
+    pub const FOLDER: &str = r#"<path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v8a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2z"/>"#;
+    pub const FILE: &str = r#"<path d="M6 3h8l4 4v14H6zM14 3v4h4"/>"#;
+    pub const VIDEO: &str = r#"<path d="M4 4h16v16H4zM8 4v16M16 4v16M4 9h4M4 15h4M16 9h4M16 15h4"/>"#;
+    pub const AUDIO: &str = r#"<path d="M9 18V5l11-2v13"/><circle cx="6" cy="18" r="3"/><circle cx="17" cy="16" r="3"/>"#;
+    pub const IMAGE: &str = r#"<path d="M4 5h16v14H4zM4 16l5-5 4 4 3-3 4 4"/>"#;
+    pub const TEXT: &str = r#"<path d="M4 6h16v12H4zM7 11h4M13 11h4M7 14h7"/>"#;
     pub const UP: &str = r#"<path d="M12 19V6m-5 5l5-5 5 5"/>"#;
-    pub const LOCK: &str = r#"<rect x="5" y="10.5" width="14" height="9.5" rx="2"/><path d="M8.5 10.5V8a3.5 3.5 0 0 1 7 0v2.5"/>"#;
     pub const CLOSE: &str = r#"<path d="M6 6l12 12M18 6L6 18"/>"#;
     pub const PLUS: &str = r#"<path d="M12 5v14M5 12h14"/>"#;
     pub const REFRESH: &str = r#"<path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4"/>"#;
     pub const SIGNAL: &str = r#"<path d="M5 12.5a7 7 0 0 1 14 0M8 12.5a4 4 0 0 1 8 0"/><circle cx="12" cy="12.5" r="1.2"/>"#;
-    pub const BACK: &str = r#"<path d="M15 5l-7 7 7 7"/>"#;
-    pub const CHEVRON: &str = r#"<path d="M9.5 5.5L16 12l-6.5 6.5"/>"#;
-    pub const DOWNLOAD: &str = r#"<path d="M12 4v11m-5-5l5 5 5-5"/><path d="M5 19.5h14"/>"#;
-    pub const SCAN: &str = r#"<path d="M4 8.5v-3A1.5 1.5 0 0 1 5.5 4h3M15.5 4h3A1.5 1.5 0 0 1 20 5.5v3M20 15.5v3a1.5 1.5 0 0 1-1.5 1.5h-3M8.5 20h-3A1.5 1.5 0 0 1 4 18.5v-3"/><rect x="8" y="8" width="3" height="3" rx=".5"/><rect x="13" y="8" width="3" height="3" rx=".5"/><rect x="8" y="13" width="3" height="3" rx=".5"/><path d="M13.5 13.5h2v2"/>"#;
-    pub const PLAY: &str = r#"<path d="M8.5 5.8v12.4a.8.8 0 0 0 1.2.7l9.6-6.2a.8.8 0 0 0 0-1.4L9.7 5.1a.8.8 0 0 0-1.2.7z"/>"#;
-    pub const OPEN_APP: &str = r#"<path d="M14 4.5h5.5V10M19.5 4.5L11 13"/><path d="M18 14v4a2 2 0 0 1-2 2H6a2 2 0 0 1-2-2V8a2 2 0 0 1 2-2h4"/>"#;
+    pub const BACK: &str = r#"<path d="M15 6l-6 6 6 6"/>"#;
+    pub const CHEVRON: &str = r#"<path d="M9 6l6 6-6 6"/>"#;
+    pub const DOWNLOAD: &str = r#"<path d="M12 4v11m0 0-4-4m4 4 4-4M5 20h14"/>"#;
+    pub const SCAN: &str = r#"<path d="M4 8V4h4M16 4h4v4M20 16v4h-4M8 20H4v-4M8 8h3v3H8zM13 13h3v3h-3z"/>"#;
+    pub const PLAY: &str = r#"<path d="M8 5v14l11-7z"/>"#;
+    pub const OPEN_APP: &str = r#"<path d="M14 4h6v6M20 4l-9 9M18 14v5H5V6h5"/>"#;
     pub const WIFI: &str = r#"<path d="M3.5 9.5a12 12 0 0 1 17 0M6.5 12.8a7.5 7.5 0 0 1 11 0M9.5 16a3.2 3.2 0 0 1 5 0"/><circle cx="12" cy="19" r="1"/>"#;
 }
 
@@ -92,5 +187,37 @@ pub fn Empty(icon: &'static str, text: &'static str) -> impl IntoView {
             <Icon d=icon />
             <p>{text}</p>
         </div>
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_colour_comes_from_the_first_byte_of_its_id() {
+        // 0x7e = 126, 126 % 6 = 0 -> colour 1
+        assert_eq!(folder_colour("7e3ac109-f452-4b8d-a7e2-3f98050ebb4d"), 1);
+        // 0x8b = 139, 139 % 6 = 1 -> colour 2
+        assert_eq!(folder_colour("8B000000-0000-4000-8000-000000000000"), 2);
+        // 0xff = 255, 255 % 6 = 3 -> colour 4
+        assert_eq!(folder_colour("ff000000-0000-4000-8000-000000000000"), 4);
+        assert_eq!(folder_class("05000000-0000-4000-8000-000000000000"), "fc6");
+        // Never fails: anything odd gets the first colour.
+        assert_eq!(folder_colour(""), 1);
+        assert_eq!(folder_colour("zz"), 1);
+    }
+
+    #[test]
+    fn files_get_a_type_from_their_extension() {
+        assert_eq!(Kind::of("Extras", true), Kind::Folder);
+        assert_eq!(Kind::of("Thunderbolts (2025).MKV", false), Kind::Video);
+        assert_eq!(Kind::of("song.flac", false), Kind::Audio);
+        assert_eq!(Kind::of("poster.jpg", false), Kind::Image);
+        assert_eq!(Kind::of("Thunderbolts (2025).en.srt", false), Kind::Text);
+        assert_eq!(Kind::of("setup.exe", false), Kind::Other);
+        assert_eq!(Kind::of("no extension", false), Kind::Other);
+        assert!(Kind::of("a.mp4", false).playable() && Kind::of("a.mp3", false).playable());
+        assert!(!Kind::of("a.jpg", false).playable());
     }
 }

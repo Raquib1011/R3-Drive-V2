@@ -8,7 +8,7 @@ use crate::{
         self, call, AddrArgs, ConnArgs, ConnPathArgs, DownloadArgs, Entry, FoundServer, LoginArgs, NoArgs, PathArgs,
         Probe, Progress, ShareInfo, TitleArgs, TrustArgs,
     },
-    util::{human, icons, when, with_hint, Empty, Fingerprint, Icon},
+    util::{folder_class, human, icons, when, with_hint, Empty, Fingerprint, Icon, Kind, KindTile},
     Tab,
 };
 
@@ -233,31 +233,6 @@ impl Ctx {
     }
 }
 
-pub(crate) fn is_media(name: &str) -> bool {
-    let n = name.to_lowercase();
-    [
-        ".mp4", ".m4v", ".webm", ".mov", ".mkv", ".avi", ".wmv", ".flv", ".ts", ".m2ts", ".mpg", ".mpeg", ".3gp",
-        ".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac",
-    ]
-    .iter()
-    .any(|e| n.ends_with(e))
-}
-
-pub(crate) fn file_icon(name: &str) -> (&'static str, &'static str) {
-    let n = name.to_lowercase();
-    let audio = [".mp3", ".m4a", ".aac", ".ogg", ".oga", ".opus", ".wav", ".flac"];
-    let image = [".jpg", ".jpeg", ".png", ".gif", ".webp", ".bmp", ".heic"];
-    if audio.iter().any(|e| n.ends_with(e)) {
-        (icons::AUDIO, "ico media")
-    } else if is_media(&n) {
-        (icons::VIDEO, "ico media")
-    } else if image.iter().any(|e| n.ends_with(e)) {
-        (icons::IMAGE, "ico")
-    } else {
-        (icons::FILE, "ico")
-    }
-}
-
 #[component]
 pub fn ConnectPage(tab: RwSignal<Tab>) -> impl IntoView {
     let ctx = Ctx::new();
@@ -302,7 +277,7 @@ pub fn ConnectPage(tab: RwSignal<Tab>) -> impl IntoView {
                                 let title = if f.shares.is_empty() { "No shares".to_string() } else { f.shares.join(", ") };
                                 view! {
                                     <button class="item" on:click=move |_| ctx.open_server(addr.clone())>
-                                        <span class="ic"><Icon d=icons::PC /></span>
+                                        <span class="tile t-pc" aria-hidden="true"><Icon d=icons::PC /></span>
                                         <span class="title">{title}</span>
                                         <span class="sub">
                                             <span class="mono">{f.addr.clone()}</span>
@@ -363,12 +338,13 @@ fn ShareList(ctx: Ctx) -> impl IntoView {
                 }
                 shares.into_iter().map(|s| {
                     let name = s.name.clone();
+                    let colour = format!("tile share {}", folder_class(&s.id));
                     view! {
                         <button class="item" on:click=move |_| {
                             ctx.login_error.set(String::new());
                             ctx.login_for.set(Some(s.clone()));
                         }>
-                            <span class="ic"><Icon d=icons::LOCK /></span>
+                            <span class=colour aria-hidden="true"><Icon d=icons::FOLDER /></span>
                             <span class="title">{name}</span>
                             <span class="sub">"Password protected"</span>
                         </button>
@@ -404,7 +380,7 @@ fn Browser(ctx: Ctx) -> impl IntoView {
             let parent = path.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default();
             view! {
                 <div class="file dir" role="listitem" on:click=move |_| ctx.browse(parent.clone())>
-                    <span class="ico"><Icon d=icons::UP /></span>
+                    <span class="tile t-other" aria-hidden="true"><Icon d=icons::UP /></span>
                     <span class="name muted">"Up one folder"</span>
                 </div>
             }
@@ -415,7 +391,7 @@ fn Browser(ctx: Ctx) -> impl IntoView {
             if e.is_dir {
                 view! {
                     <div class="file dir" role="listitem" on:click=move |_| ctx.browse(full.clone())>
-                        <span class="ico"><Icon d=icons::FOLDER /></span>
+                        <KindTile kind=Kind::Folder />
                         <span class="name">{e.name.clone()}</span>
                         <span class="size"></span>
                         <span class="when">{when(e.modified)}</span>
@@ -423,14 +399,14 @@ fn Browser(ctx: Ctx) -> impl IntoView {
                     </div>
                 }.into_any()
             } else {
-                let (icon, class) = file_icon(&e.name);
-                let media = is_media(&e.name);
+                let kind = Kind::of(&e.name, false);
+                let media = kind.playable();
                 let (p1, n1) = (full.clone(), e.name.clone());
                 let (p2, n2) = (full.clone(), e.name.clone());
                 let (p3, n3) = (full, e.name.clone());
                 view! {
                     <div class="file" role="listitem">
-                        <span class=class><Icon d=icon /></span>
+                        <KindTile kind=kind />
                         <span class="name" title=e.name.clone()>{e.name.clone()}</span>
                         <span class="size">{human(e.size)}</span>
                         <span class="when">{when(e.modified)}</span>

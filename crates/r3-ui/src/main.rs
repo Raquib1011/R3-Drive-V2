@@ -59,16 +59,17 @@ fn DesktopApp() -> impl IntoView {
             <TitleBar />
             <div class="body">
                 <nav class="rail" aria-label="Sections">
-                    <button class="nav" class:active=move || tab.get() == Tab::Share on:click=move |_| tab.set(Tab::Share)>
+                    // The labels name the keys when a narrow window shows only icons.
+                    <button class="nav" aria-label="Share" title="Share" class:active=move || tab.get() == Tab::Share on:click=move |_| tab.set(Tab::Share)>
                         <Icon d=icons::SHARE />
                         <span>"Share"</span>
                     </button>
-                    <button class="nav" class:active=move || tab.get() == Tab::Connect on:click=move |_| tab.set(Tab::Connect)>
+                    <button class="nav" aria-label="Connect" title="Connect" class:active=move || tab.get() == Tab::Connect on:click=move |_| tab.set(Tab::Connect)>
                         <Icon d=icons::PC />
                         <span>"Connect"</span>
                     </button>
                     <div class="rail-spacer"></div>
-                    <button class="beacon" class:on=move || status.with(|s| s.running) title="Sharing status"
+                    <button class="beacon" class:on=move || status.with(|s| s.running) title=beacon_text aria-label=beacon_text
                         on:click=move |_| tab.set(Tab::Share)>
                         <span class="dot"></span>
                         <span>{beacon_text}</span>

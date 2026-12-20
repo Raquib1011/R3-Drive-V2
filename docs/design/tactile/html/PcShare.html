@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Tactile: PC, sharing is on</title>
+<style>@font-face{font-family:Rubik;src:url(../fonts/Rubik-Variable.woff2) format("woff2");font-weight:300 900}@font-face{font-family:"DM Mono";src:url(../fonts/DMMono-Medium.woff2) format("woff2");font-weight:500}</style>
+<style>
+body{margin:0}
+.ic{width:18px;height:18px;fill:none;stroke:currentColor;stroke-width:2;stroke-linecap:round;stroke-linejoin:round;flex:none}
+.mono{font-family:'DM Mono',monospace}
+button{font:inherit;cursor:pointer}
+.raised{background:#34312C;box-shadow:inset 0 1px 0 #ffffff14, 0 4px 0 #171513, 0 8px 18px #0006}
+.key{box-shadow:inset 0 1px 0 #ffffff2a, 0 4px 0 #171513}
+</style>
+</head>
+<body style="margin:0;background:#111">
+<div style="width:1100px;height:740px;box-sizing:border-box;display:flex;flex-direction:column;background:#24221F;color:#F4EFE6;font-family:Rubik,sans-serif;font-size:14px;overflow:hidden">
+  <div style="height:44px;flex:none;display:flex;align-items:center;justify-content:space-between;padding:0 8px 0 16px">
+    <div style="display:flex;align-items:center;gap:10px"><div class="key" style="width:26px;height:24px;border-radius:7px;background:#FF6B4A;color:#24221F;display:grid;place-items:center;font-weight:800;font-size:11px">R3</div><span style="font-weight:700;font-size:14px;color:#D6CEC2">R3-Drive</span></div>
+    <div style="display:flex;gap:2px;color:#A79E91">
+      <button aria-label="Minimise" style="width:40px;height:30px;border:0;background:none;color:inherit">–</button>
+      <button aria-label="Maximise" style="width:40px;height:30px;border:0;background:none;color:inherit">□</button>
+      <button aria-label="Close" style="width:40px;height:30px;border:0;background:none;color:inherit">×</button>
+    </div>
+  </div>
+  <div style="flex:1;min-height:0;display:flex;gap:22px;padding:8px 24px 24px">
+    <nav style="width:150px;flex:none;display:flex;flex-direction:column;gap:12px;padding-top:6px">
+      <button class="key" style="display:flex;align-items:center;gap:10px;height:48px;padding:0 14px;border-radius:14px;border:0;background:#F2C14E;color:#24221F;font-weight:700"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M12 15V4m0 0L8 8m4-4 4 4M5 14v4a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2v-4"/></svg>Share</button>
+      <button class="key" style="display:flex;align-items:center;gap:10px;height:48px;padding:0 14px;border-radius:14px;border:0;background:#3B3833;color:#D6CEC2;font-weight:600"><svg class="ic" viewBox="0 0 24 24" aria-hidden="true"><path d="M4 5h16v11H4zM9 20h6M12 16v4"/></svg>Connect</button>
+    </nav>
+    <main style="flex:1;min-width:0;display:flex;flex-direction:column;gap:22px">
+      <section class="raised" style="display:flex;align-items:center;gap:26px;padding:22px 26px;border-radius:26px">
+        <div style="flex:none;display:flex;flex-direction:column;align-items:center;gap:10px">
+          <button role="switch" aria-checked="true" aria-label="Sharing" style="width:112px;height:60px;border-radius:99px;border:0;background:#7ED9A0;box-shadow:inset 0 3px 6px #0003;position:relative;padding:0"><span class="key" style="position:absolute;top:6px;right:6px;width:48px;height:48px;border-radius:50%;background:#F4EFE6"></span></button>
+          <span style="font-weight:700;color:#9FE6B8">Sharing is on</span>
+        </div>
+        <div style="flex:1;min-width:0;display:flex;flex-direction:column;gap:10px">
+          <h1 style="margin:0;font-size:28px;font-weight:800;letter-spacing:-0.01em">3 folders, ready for friends</h1>
+          <div style="display:flex;gap:12px;align-items:center">
+            <span class="mono" style="padding:8px 14px;border-radius:12px;background:#F4EFE6;color:#24221F;font-size:20px;transform:rotate(-1.5deg);box-shadow:0 3px 0 #171513">192.168.0.181</span>
+            <span style="color:#A79E91;font-size:13px;max-width:230px">Tell friends this address, or let their phone scan the code</span>
+          </div>
+          <div class="mono" style="display:flex;flex-wrap:wrap;gap:4px;font-size:11px;color:#D6CEC2;max-width:420px"><span style="padding:2px 5px;border-radius:5px;background:#2A2824">7E</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">3A</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">C1</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">09</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">F4</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">52</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">8B</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">D0</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">11</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">6C</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">A7</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">E2</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">3F</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">98</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">05</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">BB</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">4D</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">70</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">C6</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">2A</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">93</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">E8</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">1F</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">5D</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">A0</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">37</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">CC</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">84</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">6B</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">F1</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">0E</span><span style="padding:2px 5px;border-radius:5px;background:#2A2824">59</span></div>
+        </div>
+        <div style="flex:none;width:140px;height:140px;border-radius:20px;background:#F4EFE6;padding:11px;box-sizing:border-box;transform:rotate(2deg);box-shadow:0 5px 0 #171513"><svg viewBox="0 0 25 25" style="width:100%;height:100%;display:block" role="img" aria-label="QR code with address and fingerprint"><path d="M0 0h1v1h-1zM1 0h1v1h-1zM2 0h1v1h-1zM3 0h1v1h-1zM4 0h1v1h-1zM5 0h1v1h-1zM6 0h1v1h-1zM9 0h1v1h-1zM10 0h1v1h-1zM11 0h1v1h-1zM12 0h1v1h-1zM16 0h1v1h-1zM18 0h1v1h-1zM19 0h1v1h-1zM20 0h1v1h-1zM21 0h1v1h-1zM22 0h1v1h-1zM23 0h1v1h-1zM24 0h1v1h-1zM0 1h1v1h-1zM6 1h1v1h-1zM10 1h1v1h-1zM12 1h1v1h-1zM14 1h1v1h-1zM15 1h1v1h-1zM18 1h1v1h-1zM24 1h1v1h-1zM0 2h1v1h-1zM2 2h1v1h-1zM3 2h1v1h-1zM4 2h1v1h-1zM6 2h1v1h-1zM11 2h1v1h-1zM12 2h1v1h-1zM13 2h1v1h-1zM15 2h1v1h-1zM16 2h1v1h-1zM18 2h1v1h-1zM20 2h1v1h-1zM21 2h1v1h-1zM22 2h1v1h-1zM24 2h1v1h-1zM0 3h1v1h-1zM2 3h1v1h-1zM3 3h1v1h-1zM4 3h1v1h-1zM6 3h1v1h-1zM8 3h1v1h-1zM9 3h1v1h-1zM11 3h1v1h-1zM12 3h1v1h-1zM13 3h1v1h-1zM14 3h1v1h-1zM15 3h1v1h-1zM16 3h1v1h-1zM18 3h1v1h-1zM20 3h1v1h-1zM21 3h1v1h-1zM22 3h1v1h-1zM24 3h1v1h-1zM0 4h1v1h-1zM2 4h1v1h-1zM3 4h1v1h-1zM4 4h1v1h-1zM6 4h1v1h-1zM8 4h1v1h-1zM9 4h1v1h-1zM10 4h1v1h-1zM14 4h1v1h-1zM15 4h1v1h-1zM18 4h1v1h-1zM20 4h1v1h-1zM21 4h1v1h-1zM22 4h1v1h-1zM24 4h1v1h-1zM0 5h1v1h-1zM6 5h1v1h-1zM11 5h1v1h-1zM12 5h1v1h-1zM14 5h1v1h-1zM15 5h1v1h-1zM18 5h1v1h-1zM24 5h1v1h-1zM0 6h1v1h-1zM1 6h1v1h-1zM2 6h1v1h-1zM3 6h1v1h-1zM4 6h1v1h-1zM5 6h1v1h-1zM6 6h1v1h-1zM8 6h1v1h-1zM9 6h1v1h-1zM16 6h1v1h-1zM18 6h1v1h-1zM19 6h1v1h-1zM20 6h1v1h-1zM21 6h1v1h-1zM22 6h1v1h-1zM23 6h1v1h-1zM24 6h1v1h-1zM8 7h1v1h-1zM9 7h1v1h-1zM10 7h1v1h-1zM12 7h1v1h-1zM13 7h1v1h-1zM14 7h1v1h-1zM2 8h1v1h-1zM3 8h1v1h-1zM5 8h1v1h-1zM7 8h1v1h-1zM9 8h1v1h-1zM11 8h1v1h-1zM13 8h1v1h-1zM15 8h1v1h-1zM18 8h1v1h-1zM23 8h1v1h-1zM4 9h1v1h-1zM8 9h1v1h-1zM9 9h1v1h-1zM11 9h1v1h-1zM14 9h1v1h-1zM16 9h1v1h-1zM19 9h1v1h-1zM21 9h1v1h-1zM22 9h1v1h-1zM23 9h1v1h-1zM24 9h1v1h-1zM0 10h1v1h-1zM6 10h1v1h-1zM9 10h1v1h-1zM11 10h1v1h-1zM12 10h1v1h-1zM14 10h1v1h-1zM15 10h1v1h-1zM18 10h1v1h-1zM19 10h1v1h-1zM20 10h1v1h-1zM24 10h1v1h-1zM1 11h1v1h-1zM4 11h1v1h-1zM5 11h1v1h-1zM7 11h1v1h-1zM8 11h1v1h-1zM9 11h1v1h-1zM10 11h1v1h-1zM11 11h1v1h-1zM15 11h1v1h-1zM16 11h1v1h-1zM17 11h1v1h-1zM18 11h1v1h-1zM19 11h1v1h-1zM21 11h1v1h-1zM22 11h1v1h-1zM23 11h1v1h-1zM0 12h1v1h-1zM4 12h1v1h-1zM5 12h1v1h-1zM7 12h1v1h-1zM8 12h1v1h-1zM10 12h1v1h-1zM11 12h1v1h-1zM13 12h1v1h-1zM14 12h1v1h-1zM15 12h1v1h-1zM16 12h1v1h-1zM17 12h1v1h-1zM18 12h1v1h-1zM19 12h1v1h-1zM20 12h1v1h-1zM21 12h1v1h-1zM22 12h1v1h-1zM24 12h1v1h-1zM1 13h1v1h-1zM4 13h1v1h-1zM5 13h1v1h-1zM8 13h1v1h-1zM9 13h1v1h-1zM11 13h1v1h-1zM13 13h1v1h-1zM14 13h1v1h-1zM16 13h1v1h-1zM17 13h1v1h-1zM18 13h1v1h-1zM19 13h1v1h-1zM20 13h1v1h-1zM22 13h1v1h-1zM24 13h1v1h-1zM0 14h1v1h-1zM1 14h1v1h-1zM5 14h1v1h-1zM6 14h1v1h-1zM7 14h1v1h-1zM9 14h1v1h-1zM10 14h1v1h-1zM14 14h1v1h-1zM15 14h1v1h-1zM20 14h1v1h-1zM21 14h1v1h-1zM22 14h1v1h-1zM0 15h1v1h-1zM1 15h1v1h-1zM3 15h1v1h-1zM4 15h1v1h-1zM9 15h1v1h-1zM10 15h1v1h-1zM11 15h1v1h-1zM12 15h1v1h-1zM13 15h1v1h-1zM15 15h1v1h-1zM16 15h1v1h-1zM18 15h1v1h-1zM22 15h1v1h-1zM23 15h1v1h-1zM24 15h1v1h-1zM0 16h1v1h-1zM2 16h1v1h-1zM3 16h1v1h-1zM4 16h1v1h-1zM5 16h1v1h-1zM9 16h1v1h-1zM10 16h1v1h-1zM11 16h1v1h-1zM12 16h1v1h-1zM17 16h1v1h-1zM19 16h1v1h-1zM20 16h1v1h-1zM8 17h1v1h-1zM10 17h1v1h-1zM11 17h1v1h-1zM12 17h1v1h-1zM15 17h1v1h-1zM17 17h1v1h-1zM18 17h1v1h-1zM19 17h1v1h-1zM21 17h1v1h-1zM0 18h1v1h-1zM1 18h1v1h-1zM2 18h1v1h-1zM3 18h1v1h-1zM4 18h1v1h-1zM5 18h1v1h-1zM6 18h1v1h-1zM8 18h1v1h-1zM9 18h1v1h-1zM10 18h1v1h-1zM12 18h1v1h-1zM15 18h1v1h-1zM16 18h1v1h-1zM19 18h1v1h-1zM21 18h1v1h-1zM22 18h1v1h-1zM0 19h1v1h-1zM6 19h1v1h-1zM8 19h1v1h-1zM9 19h1v1h-1zM10 19h1v1h-1zM11 19h1v1h-1zM14 19h1v1h-1zM15 19h1v1h-1zM16 19h1v1h-1zM20 19h1v1h-1zM23 19h1v1h-1zM0 20h1v1h-1zM2 20h1v1h-1zM3 20h1v1h-1zM4 20h1v1h-1zM6 20h1v1h-1zM9 20h1v1h-1zM11 20h1v1h-1zM13 20h1v1h-1zM14 20h1v1h-1zM16 20h1v1h-1zM18 20h1v1h-1zM20 20h1v1h-1zM21 20h1v1h-1zM0 21h1v1h-1zM2 21h1v1h-1zM3 21h1v1h-1zM4 21h1v1h-1zM6 21h1v1h-1zM8 21h1v1h-1zM9 21h1v1h-1zM12 21h1v1h-1zM14 21h1v1h-1zM16 21h1v1h-1zM17 21h1v1h-1zM18 21h1v1h-1zM19 21h1v1h-1zM20 21h1v1h-1zM21 21h1v1h-1zM22 21h1v1h-1zM24 21h1v1h-1zM0 22h1v1h-1zM2 22h1v1h-1zM3 22h1v1h-1zM4 22h1v1h-1zM6 22h1v1h-1zM9 22h1v1h-1zM10 22h1v1h-1zM13 22h1v1h-1zM16 22h1v1h-1zM18 22h1v1h-1zM21 22h1v1h-1zM22 22h1v1h-1zM0 23h1v1h-1zM6 23h1v1h-1zM8 23h1v1h-1zM9 23h1v1h-1zM18 23h1v1h-1zM19 23h1v1h-1zM20 23h1v1h-1zM23 23h1v1h-1zM24 23h1v1h-1zM0 24h1v1h-1zM1 24h1v1h-1zM2 24h1v1h-1zM3 24h1v1h-1zM4 24h1v1h-1zM5 24h1v1h-1zM6 24h1v1h-1zM9 24h1v1h-1zM11 24h1v1h-1zM14 24h1v1h-1zM16 24h1v1h-1zM17 24h1v1h-1zM19 24h1v1h-1zM21 24h1v1h-1zM22 24h1v1h-1zM23 24h1v1h-1zM24 24h1v1h-1z" fill="#24221F" shape-rendering="crispEdges"/></svg></div>
+      </section>
+      <div style="display:flex;justify-content:space-between;align-items:center"><h2 style="margin:0;font-size:18px;font-weight:700">Folders on the shelf</h2><button class="key" style="height:40px;padding:0 16px;border-radius:12px;border:0;background:#3B3833;color:#F4EFE6;font-weight:600">+ Add a folder</button></div>
+      <div style="display:grid;grid-template-columns:repeat(3, minmax(0, 1fr));gap:20px">
+        
+          <article style="display:flex;flex-direction:column">
+            <div style="width:42%;height:16px;border-radius:12px 12px 0 0;background:#F2C14E"></div>
+            <div style="padding:16px;border-radius:0 16px 16px 16px;background:#F2C14E;color:#24221F;box-shadow:0 5px 0 #9C7A25;display:flex;flex-direction:column;gap:10px">
+              <div style="font-size:20px;font-weight:800">Movies</div>
+              <div class="mono" style="font-size:11.5px;opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">F:\Media\Movies</div>
+              <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600"><span>Password set</span><span>2 watching</span></div>
+            </div>
+          </article>
+        
+          <article style="display:flex;flex-direction:column">
+            <div style="width:42%;height:16px;border-radius:12px 12px 0 0;background:#8EC5E8"></div>
+            <div style="padding:16px;border-radius:0 16px 16px 16px;background:#8EC5E8;color:#24221F;box-shadow:0 5px 0 #4F7F9C;display:flex;flex-direction:column;gap:10px">
+              <div style="font-size:20px;font-weight:800">Series</div>
+              <div class="mono" style="font-size:11.5px;opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">F:\series\Avatar Seven Havens S01</div>
+              <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600"><span>Password set</span><span>No one yet</span></div>
+            </div>
+          </article>
+        
+          <article style="display:flex;flex-direction:column">
+            <div style="width:42%;height:16px;border-radius:12px 12px 0 0;background:#F2A3B5"></div>
+            <div style="padding:16px;border-radius:0 16px 16px 16px;background:#F2A3B5;color:#24221F;box-shadow:0 5px 0 #A35F70;display:flex;flex-direction:column;gap:10px">
+              <div style="font-size:20px;font-weight:800">Photos 2026</div>
+              <div class="mono" style="font-size:11.5px;opacity:.75;white-space:nowrap;overflow:hidden;text-overflow:ellipsis">H:\Pictures\2026</div>
+              <div style="display:flex;justify-content:space-between;font-size:13px;font-weight:600"><span>Password set</span><span>No one yet</span></div>
+            </div>
+          </article>
+        
+      </div>
+      <section style="flex:1;min-height:0;display:flex;flex-direction:column;gap:10px">
+        <h2 style="margin:0;font-size:18px;font-weight:700">Who's here</h2>
+        <div style="display:flex;gap:14px">
+          
+            <div style="flex:1;display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:16px;background:#2E2B27;box-shadow:inset 0 2px 5px #0005">
+              <span style="width:12px;height:12px;border-radius:50%;background:#7ED9A0;flex:none"></span>
+              <span style="flex:1;min-width:0"><span class="mono" style="display:block;font-size:12px;color:#A79E91">192.168.0.204</span><span style="font-weight:600">Watching Thunderbolts from Movies</span></span>
+            </div>
+          
+            <div style="flex:1;display:flex;align-items:center;gap:12px;padding:12px 14px;border-radius:16px;background:#2E2B27;box-shadow:inset 0 2px 5px #0005">
+              <span style="width:12px;height:12px;border-radius:50%;background:#7ED9A0;flex:none"></span>
+              <span style="flex:1;min-width:0"><span class="mono" style="display:block;font-size:12px;color:#A79E91">192.168.0.117</span><span style="font-weight:600">Looking around Movies</span></span>
+            </div>
+          
+        </div>
+      </section>
+      <div style="display:flex;justify-content:space-between;align-items:center">
+        <button style="border:0;background:none;color:#A79E91;padding:6px 0">Advanced: port 7878</button>
+        <button class="key" style="height:46px;padding:0 20px;border-radius:14px;border:0;background:#FF6B4A;color:#24221F;font-weight:700">Hold to stop sharing</button>
+      </div>
+    </main>
+  </div>
+</div>
+</body>
+</html>

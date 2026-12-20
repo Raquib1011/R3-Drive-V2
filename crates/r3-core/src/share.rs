@@ -40,6 +40,19 @@ impl Share {
         password: &str,
         params: KdfParams,
     ) -> Result<Self, ShareError> {
+        Self::with_id(Uuid::new_v4(), name, folder, password, params)
+    }
+
+    /// Like `with_params`, keeping an id the share had before (the desktop app
+    /// saves it, so a folder keeps its id, and its colour, between runs). The
+    /// id is public: clients see it in the share list.
+    pub fn with_id(
+        id: Uuid,
+        name: impl Into<String>,
+        folder: impl AsRef<Path>,
+        password: &str,
+        params: KdfParams,
+    ) -> Result<Self, ShareError> {
         let name = name.into().trim().to_string();
         if name.is_empty() || name.chars().count() > 64 {
             return Err(ShareError::BadName);
@@ -49,7 +62,7 @@ impl Share {
             return Err(ShareError::NotADirectory);
         }
         let verifier = PasswordVerifier::new(password, params)?;
-        Ok(Self { id: Uuid::new_v4(), name, root, verifier })
+        Ok(Self { id, name, root, verifier })
     }
 
     pub fn root(&self) -> &Path {

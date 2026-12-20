@@ -19,8 +19,8 @@ use crate::{
         self, call, AddrArgs, AppInfo, AskArgs, ConnArgs, ConnPathArgs, DownloadArgs, Entry, FoundServer,
         LoginArgs, NoArgs, Probe, Progress, QrArgs, Scan, ShareInfo, TrustArgs,
     },
-    connect::{apply_progress, file_icon, is_media, DlState, Download},
-    util::{human, icons, Fingerprint, Icon},
+    connect::{apply_progress, DlState, Download},
+    util::{folder_class, human, icons, Fingerprint, Icon, Kind, KindTile},
 };
 
 #[derive(Clone, Copy, PartialEq)]
@@ -503,7 +503,8 @@ fn Notice(m: M) -> impl IntoView {
 #[component]
 fn Row(
     icon: &'static str,
-    #[prop(into)] icon_class: String,
+    /// The icon tile's classes: a file type (`t-video`) or a folder colour (`share fc3`).
+    #[prop(into)] tile: String,
     #[prop(into)] name: String,
     #[prop(into)] sub: String,
     #[prop(optional)] chevron: bool,
@@ -511,7 +512,7 @@ fn Row(
 ) -> impl IntoView {
     view! {
         <button class="m-row" on:click=move |_| on_tap()>
-            <span class=format!("m-ic {icon_class}")><Icon d=icon /></span>
+            <span class=format!("tile {tile}") aria-hidden="true"><Icon d=icon /></span>
             <span class="m-main">
                 <span class="m-name">{name}</span>
                 {(!sub.is_empty()).then(|| view! { <span class="m-sub">{sub}</span> })}
@@ -581,7 +582,7 @@ fn Home(m: M) -> impl IntoView {
                 let name = if f.shares.is_empty() { format!("PC at {}", f.addr) } else { f.shares.join(", ") };
                 let sub = if f.trusted { format!("{}  ·  Trusted", f.addr) } else { f.addr.clone() };
                 let addr = f.addr.clone();
-                view! { <Row icon=icons::PC icon_class="" name=name sub=sub chevron=true on_tap=move || m.open_pc(addr.clone()) /> }
+                view! { <Row icon=icons::PC tile="t-pc" name=name sub=sub chevron=true on_tap=move || m.open_pc(addr.clone()) /> }
             })
             .collect_view()
             .into_any()
@@ -649,8 +650,9 @@ fn PcScreen(m: M) -> impl IntoView {
             .into_iter()
             .map(|s| {
                 let name = s.name.clone();
+                let tile = format!("share {}", folder_class(&s.id));
                 view! {
-                    <Row icon=icons::FOLDER icon_class="dir" name=name sub="Needs its password" chevron=true
+                    <Row icon=icons::FOLDER tile=tile name=name sub="Needs its password" chevron=true
                         on_tap=move || m.ask_password(s.clone()) />
                 }
             })
@@ -700,15 +702,15 @@ fn Files(m: M) -> impl IntoView {
                 let full = if path.is_empty() { e.name.clone() } else { format!("{path}/{}", e.name) };
                 if e.is_dir {
                     view! {
-                        <Row icon=icons::FOLDER icon_class="dir" name=e.name.clone() sub="" chevron=true
+                        <Row icon=icons::FOLDER tile="t-folder" name=e.name.clone() sub="" chevron=true
                             on_tap=move || m.browse(full.clone()) />
                     }
                     .into_any()
                 } else {
-                    let (icon, class) = file_icon(&e.name);
+                    let kind = Kind::of(&e.name, false);
                     let f = FileRef { path: full, name: e.name.clone(), size: e.size };
                     view! {
-                        <Row icon=icon icon_class=class.replace("ico", "") name=e.name.clone() sub=human(e.size)
+                        <Row icon=kind.icon() tile=kind.class() name=e.name.clone() sub=human(e.size)
                             on_tap=move || m.sheet.set(Some(f.clone())) />
                     }
                     .into_any()
@@ -732,16 +734,15 @@ fn Files(m: M) -> impl IntoView {
 fn FileSheet(m: M) -> impl IntoView {
     move || {
         m.sheet.get().map(|f| {
-            let (icon, class) = file_icon(&f.name);
-            let icon_class = format!("m-ic {}", class.replace("ico", ""));
-            let media = is_media(&f.name);
+            let kind = Kind::of(&f.name, false);
+            let media = kind.playable();
             let (f1, f2, f3) = (f.clone(), f.clone(), f.clone());
             view! {
                 <div class="overlay m-overlay">
                     <div class="m-scrim" on:click=move |_| m.sheet.set(None)></div>
                     <div class="m-sheet" role="dialog" aria-modal="true">
                         <div class="m-sheet-head">
-                            <span class=icon_class><Icon d=icon /></span>
+                            <KindTile kind=kind />
                             <div class="m-main">
                                 <span class="m-name">{f.name.clone()}</span>
                                 <span class="m-sub">{human(f.size)}</span>

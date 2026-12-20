@@ -80,6 +80,8 @@ pub struct NoArgs {}
 
 #[derive(Serialize, Clone)]
 pub struct ShareInput {
+    /// Kept between runs: it picks the folder's colour everywhere.
+    pub id: String,
     pub name: String,
     pub folder: String,
     pub password: String,
@@ -173,11 +175,12 @@ pub struct ServerStatus {
     pub addresses: Vec<String>,
     pub fingerprint: String,
     pub qr: Option<String>,
-    pub shares: Vec<String>,
+    pub shares: Vec<ShareInfo>,
 }
 
 #[derive(Deserialize, Clone)]
 pub struct SavedShare {
+    pub id: String,
     pub name: String,
     pub folder: String,
 }

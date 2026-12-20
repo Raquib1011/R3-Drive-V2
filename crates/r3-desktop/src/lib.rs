@@ -57,6 +57,7 @@ use r3_core::{
     client::{fetch_fingerprint, Client},
     discovery::{self, Announcement},
     downloads::{pick_destination, safe_file_name},
+    kdf::KdfParams,
     known::KnownServers,
     server::{serve_tls, AppState as ServerState, Entry},
     share::{Share, ShareInfo},
@@ -64,6 +65,7 @@ use r3_core::{
 };
 use serde::{Deserialize, Serialize};
 use tauri::{async_runtime::JoinHandle, AppHandle, Emitter, State, WebviewUrl, WebviewWindowBuilder};
+use uuid::Uuid;
 
 type CmdResult<T> = Result<T, String>;
 
@@ -154,11 +156,15 @@ struct ServerStatus {
     fingerprint: String,
     /// QR code (SVG data URL) with address + fingerprint. Never the password.
     qr: Option<String>,
-    shares: Vec<String>,
+    /// Id and name of each shared folder (the id picks its colour in the UI).
+    shares: Vec<ShareInfo>,
 }
 
 #[derive(Debug, Deserialize)]
 struct ShareInput {
+    /// The id the folder had before (from `saved_shares` or `new_share_id`).
+    #[serde(default)]
+    id: Option<String>,
     name: String,
     folder: String,
     password: String,
@@ -166,8 +172,31 @@ struct ShareInput {
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 struct SavedShare {
+    /// Kept between runs so a folder keeps its id, and with it its colour on
+    /// this PC and on every device that connects. Files from older versions
+    /// have none; one is made the first time they are read.
+    #[serde(default)]
+    id: String,
     name: String,
     folder: String,
+}
+
+/// One id per folder: the saved one if it is a valid id not used twice,
+/// otherwise a new random one.
+fn share_ids(wanted: &[Option<String>]) -> Vec<Uuid> {
+    let mut used = HashSet::new();
+    wanted
+        .iter()
+        .map(|w| {
+            let id = w
+                .as_deref()
+                .and_then(|t| Uuid::parse_str(t.trim()).ok())
+                .filter(|id| !id.is_nil() && !used.contains(id))
+                .unwrap_or_else(Uuid::new_v4);
+            used.insert(id);
+            id
+        })
+        .collect()
 }
 
 fn qr_data_url(text: &str) -> Option<String> {
@@ -189,10 +218,27 @@ fn shares_file(data_dir: &Path) -> PathBuf {
 /// Folders and names from last time. Passwords are never saved.
 #[tauri::command]
 fn saved_shares(st: State<'_, Backend>) -> Vec<SavedShare> {
-    std::fs::read(shares_file(&st.data_dir))
-        .ok()
-        .and_then(|b| serde_json::from_slice(&b).ok())
-        .unwrap_or_default()
+    let file = shares_file(&st.data_dir);
+    let mut saved: Vec<SavedShare> =
+        std::fs::read(&file).ok().and_then(|b| serde_json::from_slice(&b).ok()).unwrap_or_default();
+    let ids = share_ids(&saved.iter().map(|s| Some(s.id.clone())).collect::<Vec<_>>());
+    let mut changed = false;
+    for (s, id) in saved.iter_mut().zip(ids) {
+        if s.id != id.to_string() {
+            s.id = id.to_string();
+            changed = true;
+        }
+    }
+    if changed {
+        let _ = std::fs::write(&file, serde_json::to_vec_pretty(&saved).unwrap_or_default());
+    }
+    saved
+}
+
+/// An id for a folder just added on the Share tab.
+#[tauri::command]
+fn new_share_id() -> String {
+    Uuid::new_v4().to_string()
 }
 
 #[cfg(desktop)]
@@ -243,13 +289,21 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
         return Err("Each shared folder needs a different name.".into());
     }
 
-    let saved: Vec<SavedShare> =
-        shares.iter().map(|s| SavedShare { name: s.name.clone(), folder: s.folder.clone() }).collect();
+    let ids = share_ids(&shares.iter().map(|s| s.id.clone()).collect::<Vec<_>>());
+    let saved: Vec<SavedShare> = shares
+        .iter()
+        .zip(&ids)
+        .map(|(s, id)| SavedShare { id: id.to_string(), name: s.name.clone(), folder: s.folder.clone() })
+        .collect();
     // Argon2 is deliberately slow: hash off the async threads.
     let built = tauri::async_runtime::spawn_blocking(move || {
         shares
             .into_iter()
-            .map(|s| Share::new(s.name.clone(), &s.folder, &s.password).map_err(|e| format!("\"{}\": {e}", s.name)))
+            .zip(ids)
+            .map(|(s, id)| {
+                Share::with_id(id, s.name.clone(), &s.folder, &s.password, KdfParams::DEFAULT)
+                    .map_err(|e| format!("\"{}\": {e}", s.name))
+            })
             .collect::<Result<Vec<_>, String>>()
     })
     .await
@@ -264,6 +318,7 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
         .map_err(|e| format!("Could not use port {port}: {e}"))?;
     let port = listener.local_addr().map_err(err)?.port();
     let share_names: Vec<String> = built.iter().map(|s| s.name.clone()).collect();
+    let share_list: Vec<ShareInfo> = built.iter().map(|s| ShareInfo { id: s.id, name: s.name.clone() }).collect();
 
     let server = tauri::async_runtime::spawn(async move {
         let _ = serve_tls(listener, ServerState::new(built, fp), tls).await;
@@ -283,7 +338,7 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
         addresses,
         fingerprint: format_fingerprint(&fp),
         qr,
-        shares: share_names,
+        shares: share_list,
     };
     *lock(&st.server) = Some(Running { tasks: vec![server, responder], status: status.clone() });
     Ok(status)
@@ -772,6 +827,7 @@ pub fn run() {
         .invoke_handler(tauri::generate_handler![
             app_info,
             saved_shares,
+            new_share_id,
             pick_folder,
             server_status,
             start_server,
@@ -803,6 +859,23 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn folders_keep_their_ids_but_never_share_one() {
+        let a = Uuid::new_v4();
+        let ids = share_ids(&[
+            Some(a.to_string()),
+            Some(a.to_string()),             // used twice: the second gets a new one
+            Some("not an id".into()),        // made up
+            None,                            // a folder added just now
+            Some(Uuid::nil().to_string()),   // all zeros: never used
+        ]);
+        assert_eq!(ids[0], a);
+        assert_eq!(ids.len(), 5);
+        let unique: HashSet<_> = ids.iter().collect();
+        assert_eq!(unique.len(), 5);
+        assert!(ids.iter().all(|id| !id.is_nil()));
+    }
 
     #[test]
     fn players_are_told_just_the_file_name() {

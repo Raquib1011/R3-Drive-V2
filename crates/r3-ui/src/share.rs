@@ -5,13 +5,15 @@ use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
     api::{call, NoArgs, SavedShare, ServerStatus, ShareInput, StartArgs, TitleArgs},
-    util::{clean_path, icons, Empty, Fingerprint, Icon},
+    util::{clean_path, folder_class, icons, Empty, Fingerprint, Icon},
 };
 
 /// One folder row. All fields are signals so the inputs stay in sync.
 #[derive(Clone, Copy)]
 struct Row {
     id: usize,
+    /// The share's id, kept between runs: it picks the folder's colour.
+    share_id: RwSignal<String>,
     name: RwSignal<String>,
     folder: RwSignal<String>,
     password: RwSignal<String>,
@@ -20,9 +22,10 @@ struct Row {
 }
 
 impl Row {
-    fn new(id: usize, name: String, folder: String) -> Self {
+    fn new(id: usize, share_id: String, name: String, folder: String) -> Self {
         Self {
             id,
+            share_id: RwSignal::new(share_id),
             name_touched: RwSignal::new(!name.is_empty()),
             name: RwSignal::new(name),
             folder: RwSignal::new(folder),
@@ -46,10 +49,17 @@ impl Row {
 pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
     let rows = RwSignal::new(Vec::<Row>::new());
     let next_id = StoredValue::new(0usize);
-    let add_row = move |name: String, folder: String| {
+    let add_row = move |share_id: String, name: String, folder: String| {
         let id = next_id.get_value();
         next_id.set_value(id + 1);
-        rows.update(|r| r.push(Row::new(id, name, folder)));
+        rows.update(|r| r.push(Row::new(id, share_id, name, folder)));
+    };
+    // A new folder gets its id (and so its colour) from the backend.
+    let add_new = move || {
+        spawn_local(async move {
+            let share_id = call::<String>("new_share_id", NoArgs {}).await.unwrap_or_default();
+            add_row(share_id, String::new(), String::new());
+        });
     };
     let port = RwSignal::new("7878".to_string());
     let error = RwSignal::new(String::new());
@@ -59,10 +69,10 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
     spawn_local(async move {
         let saved: Vec<SavedShare> = call("saved_shares", NoArgs {}).await.unwrap_or_default();
         if saved.is_empty() {
-            add_row(String::new(), String::new());
+            add_new();
         } else {
             for s in saved {
-                add_row(s.name, s.folder);
+                add_row(s.id, s.name, s.folder);
             }
         }
         if let Ok(s) = call::<ServerStatus>("server_status", NoArgs {}).await {
@@ -76,6 +86,7 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
         let shares: Vec<ShareInput> = list
             .iter()
             .map(|r| ShareInput {
+                id: r.share_id.get_untracked(),
                 name: r.name.get_untracked().trim().to_string(),
                 folder: r.folder.get_untracked(),
                 password: r.password.get_untracked(),
@@ -93,6 +104,11 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
                     // The backend keeps only the Argon2 hash; forget the text.
                     for r in &list {
                         r.password.set(String::new());
+                    }
+                    // Same order as sent: keep the ids it used (it replaces a
+                    // missing or repeated one), so colours match other devices.
+                    for (r, f) in list.iter().zip(&s.shares) {
+                        r.share_id.set(f.id.clone());
                     }
                     status.set(s);
                 }
@@ -126,7 +142,7 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
         <div class="share-grid">
             <div class="pane">
                 <For each=move || rows.get() key=|r| r.id children=move |r| view! { <ShareRow r=r rows=rows error=error /> } />
-                <button class="text-btn" on:click=move |_| add_row(String::new(), String::new())>
+                <button class="text-btn" on:click=move |_| add_new()>
                     <Icon d=icons::PLUS />
                     "Add another folder"
                 </button>
@@ -177,7 +193,8 @@ fn ShareRow(r: Row, rows: RwSignal<Vec<Row>>, error: RwSignal<String>) -> impl I
     };
 
     view! {
-        <div class="share-row">
+        <div class=move || format!("share-row {}", folder_class(&r.share_id.get()))>
+            <span class="share-swatch" aria-hidden="true"></span>
             <input class="f-name" placeholder="Name others will see" maxlength="64" aria-label="Share name"
                 prop:value=move || r.name.get()
                 on:input=move |ev| {
@@ -207,7 +224,11 @@ fn LiveStatus(status: RwSignal<ServerStatus>) -> impl IntoView {
     view! {
         <div class="live-head">
             <span class="live-pill"><span class="dot"></span>"Sharing"</span>
-            <span class="live-shares">{move || status.with(|s| s.shares.join(", "))}</span>
+            <span class="live-shares">
+                {move || status.with(|s| s.shares.iter().map(|f| view! {
+                    <span class=format!("chip {}", folder_class(&f.id))>{f.name.clone()}</span>
+                }).collect_view())}
+            </span>
         </div>
 
         <h2>"Address"</h2>
