@@ -133,7 +133,10 @@ Send the token as `Authorization: Bearer <token>`, or `?token=<token>` for media
 - **The password never crosses the network, not even hashed.** The server keeps only `Argon2id(password, salt)`. Client and server prove they know it with SPAKE2, so an eavesdropper or a fake server can't test guesses offline.
 - **Certificate pinning.** Clients trust a server only by its certificate fingerprint, checked by eye once with `r3 trust`. The login is also bound to that fingerprint, so a man-in-the-middle fails even if the check was skipped.
 - **Sessions** are random 256-bit tokens, valid for 12 hours, only for the share and the device that logged in.
-- **Wrong passwords:** after 5 failed attempts that device is locked out for 5 minutes; each later lockout lasts 10 minutes. Never permanent: a correct password, or an hour without failures, clears the record.
+- **Wrong passwords:** after 5 failed attempts (on all folders together) that device is locked out for 5 minutes; each later lockout lasts 10 minutes. Never permanent: an hour without failures clears the record. A correct password clears only the failures on that folder, so knowing one folder's password gives no extra guesses at another's.
+- **Turning sharing off** closes every connection at once, even in the middle of a file. *Apply changes* disconnects only the people in a folder that was removed, moved or given a new password.
+- **The app's own data is never shared.** `r3-data` (with the private key) is hidden and unreachable even if a folder or drive that contains it is shared.
+- **Unfinished downloads** continue only if it is the same, unchanged file from the same PC and folder. Another file with the same name is saved separately.
 
 ## Third-party software in the phone app
 

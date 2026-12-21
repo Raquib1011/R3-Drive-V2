@@ -16,9 +16,12 @@
 //!   the handshake even if the client skipped the fingerprint check.
 
 use std::{
-    collections::HashMap,
+    collections::{HashMap, HashSet},
     net::IpAddr,
-    sync::Mutex,
+    sync::{
+        atomic::{AtomicBool, Ordering},
+        Arc, Mutex,
+    },
     time::{Duration, Instant},
 };
 
@@ -215,7 +218,10 @@ pub enum FailureOutcome {
 
 #[derive(Debug, Clone)]
 struct Strikes {
-    failures: u32,
+    /// Wrong passwords since the last lockout, by share.
+    failures: HashMap<Uuid, u32>,
+    /// Shares whose wrong passwords led to a lockout.
+    locked_over: HashSet<Uuid>,
     locks: u32,
     locked_until: Option<Instant>,
     last_event: Instant,
@@ -223,13 +229,15 @@ struct Strikes {
 
 impl Strikes {
     fn fresh(now: Instant) -> Self {
-        Self { failures: 0, locks: 0, locked_until: None, last_event: now }
+        Self { failures: HashMap::new(), locked_over: HashSet::new(), locks: 0, locked_until: None, last_event: now }
     }
 }
 
-/// Per-device wrong-password tracking. 5 failures lock the device out for
-/// 5 minutes; each later lockout lasts 10 minutes. Never permanent: an hour
-/// without failures wipes the record, and a correct password clears it.
+/// Per-device wrong-password tracking. 5 failures (on any shares together)
+/// lock the device out for 5 minutes; each later lockout lasts 10 minutes.
+/// Never permanent: an hour without failures wipes the record. A correct
+/// password clears the failures on that share only, so knowing one share's
+/// password gives no extra guesses at another's.
 #[derive(Debug, Default)]
 pub struct Lockout {
     map: HashMap<IpAddr, Strikes>,
@@ -249,7 +257,7 @@ impl Lockout {
         Ok(())
     }
 
-    pub fn record_failure(&mut self, ip: IpAddr, now: Instant) -> FailureOutcome {
+    pub fn record_failure(&mut self, ip: IpAddr, share_id: Uuid, now: Instant) -> FailureOutcome {
         if self.map.len() >= LOCKOUT_PURGE_AT {
             self.purge(now);
         }
@@ -258,21 +266,30 @@ impl Lockout {
             *s = Strikes::fresh(now);
         }
         s.last_event = now;
-        s.failures += 1;
-        if s.failures >= MAX_FAILURES {
-            s.failures = 0;
+        *s.failures.entry(share_id).or_insert(0) += 1;
+        let failures: u32 = s.failures.values().sum();
+        if failures >= MAX_FAILURES {
+            s.locked_over.extend(s.failures.drain().map(|(id, _)| id));
             s.locks = s.locks.saturating_add(1);
             let d = if s.locks == 1 { FIRST_LOCK } else { REPEAT_LOCK };
             s.locked_until = Some(now + d);
             s.last_event = now + d;
             FailureOutcome::LockedFor(d)
         } else {
-            FailureOutcome::AttemptsLeft(MAX_FAILURES - s.failures)
+            FailureOutcome::AttemptsLeft(MAX_FAILURES - failures)
         }
     }
 
-    pub fn record_success(&mut self, ip: IpAddr) {
-        self.map.remove(&ip);
+    pub fn record_success(&mut self, ip: IpAddr, share_id: Uuid) {
+        let Some(s) = self.map.get_mut(&ip) else { return };
+        s.failures.remove(&share_id);
+        s.locked_over.remove(&share_id);
+        if s.locked_over.is_empty() {
+            s.locks = 0;
+            if s.failures.is_empty() {
+                self.map.remove(&ip);
+            }
+        }
     }
 
     fn purge(&mut self, now: Instant) {
@@ -298,6 +315,26 @@ struct Session {
     share_id: Uuid,
     ip: IpAddr,
     expires: Instant,
+    alive: Alive,
+}
+
+/// Turns false when a session is ended (logged out, or its folder is no
+/// longer shared as it was), so a file already being sent stops too.
+#[derive(Debug, Clone)]
+pub struct Alive(Arc<AtomicBool>);
+
+impl Alive {
+    fn new() -> Self {
+        Self(Arc::new(AtomicBool::new(true)))
+    }
+
+    fn end(&self) {
+        self.0.store(false, Ordering::Release);
+    }
+
+    pub fn is_alive(&self) -> bool {
+        self.0.load(Ordering::Acquire)
+    }
 }
 
 #[derive(Default)]
@@ -397,17 +434,17 @@ impl AuthState {
             .verify_slice(client_tag)
             .is_ok();
         if !ok {
-            return Err(match inner.lockout.record_failure(ip, now) {
+            return Err(match inner.lockout.record_failure(ip, share_id, now) {
                 FailureOutcome::AttemptsLeft(attempts_left) => AuthError::WrongPassword { attempts_left },
                 FailureOutcome::LockedFor(retry_after) => AuthError::Locked { retry_after },
             });
         }
 
-        inner.lockout.record_success(ip);
+        inner.lockout.record_success(ip, share_id);
         inner.lockout.purge(now);
         inner.sessions.retain(|_, s| now < s.expires);
         let token = random_token()?;
-        inner.sessions.insert(token.clone(), Session { share_id, ip, expires: now + SESSION_TTL });
+        inner.sessions.insert(token.clone(), Session { share_id, ip, expires: now + SESSION_TTL, alive: Alive::new() });
 
         let server_tag = confirm_tag(SERVER_LABEL, &p.key, &self.fingerprint, &share_id, &p.msg_a, &p.msg_b)
             .finalize()
@@ -417,16 +454,33 @@ impl AuthState {
     }
 
     /// A token only works for the share it was issued for, from the device
-    /// that logged in, until it expires.
-    pub fn check_session(&self, token: &str, share_id: Uuid, ip: IpAddr, now: Instant) -> bool {
+    /// that logged in, until it expires. `None` if it isn't valid.
+    pub fn check_session(&self, token: &str, share_id: Uuid, ip: IpAddr, now: Instant) -> Option<Alive> {
         let inner = self.lock();
         inner
             .sessions
             .get(token)
-            .is_some_and(|s| s.share_id == share_id && s.ip == ip && now < s.expires)
+            .filter(|s| s.share_id == share_id && s.ip == ip && now < s.expires)
+            .map(|s| s.alive.clone())
     }
 
     pub fn logout(&self, token: &str) {
-        self.lock().sessions.remove(token);
+        if let Some(s) = self.lock().sessions.remove(token) {
+            s.alive.end();
+        }
+    }
+
+    /// Ends every session and unfinished login of a share: it was removed,
+    /// or its folder or password changed. Lockouts stay as they are.
+    pub fn end_share(&self, share_id: Uuid) {
+        let mut inner = self.lock();
+        inner.pending.retain(|_, p| p.share_id != share_id);
+        inner.sessions.retain(|_, s| {
+            let keep = s.share_id != share_id;
+            if !keep {
+                s.alive.end();
+            }
+            keep
+        });
     }
 }

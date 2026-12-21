@@ -72,16 +72,19 @@ fn verifier_debug_hides_the_hash() {
 
 // ---------- lockout (pure, with explicit clock) ----------
 
+const MOVIES: uuid::Uuid = uuid::Uuid::from_u128(1);
+const PRIVATE: uuid::Uuid = uuid::Uuid::from_u128(2);
+
 #[test]
 fn five_failures_lock_for_five_minutes() {
     let mut l = Lockout::default();
     let a = ip("10.0.0.2");
     let t0 = Instant::now();
     for i in 1..MAX_FAILURES {
-        assert_eq!(l.record_failure(a, t0), FailureOutcome::AttemptsLeft(MAX_FAILURES - i));
+        assert_eq!(l.record_failure(a, MOVIES, t0), FailureOutcome::AttemptsLeft(MAX_FAILURES - i));
         assert!(l.check(a, t0).is_ok());
     }
-    assert_eq!(l.record_failure(a, t0), FailureOutcome::LockedFor(FIRST_LOCK));
+    assert_eq!(l.record_failure(a, MOVIES, t0), FailureOutcome::LockedFor(FIRST_LOCK));
     assert_eq!(FIRST_LOCK, Duration::from_secs(300));
     assert!(l.check(a, t0 + Duration::from_secs(299)).is_err());
     assert!(l.check(a, t0 + FIRST_LOCK).is_ok());
@@ -94,10 +97,10 @@ fn repeat_lockouts_are_ten_minutes_and_never_permanent() {
     let mut t = Instant::now();
     for round in 0..4 {
         for _ in 0..MAX_FAILURES - 1 {
-            l.record_failure(a, t);
+            l.record_failure(a, MOVIES, t);
         }
         let expected = if round == 0 { FIRST_LOCK } else { REPEAT_LOCK };
-        assert_eq!(l.record_failure(a, t), FailureOutcome::LockedFor(expected), "round {round}");
+        assert_eq!(l.record_failure(a, MOVIES, t), FailureOutcome::LockedFor(expected), "round {round}");
         assert_eq!(l.check(a, t), Err(expected));
         t += expected;
         assert!(l.check(a, t).is_ok(), "lock must expire (round {round})");
@@ -110,7 +113,7 @@ fn lockout_is_per_device() {
     let mut l = Lockout::default();
     let t = Instant::now();
     for _ in 0..MAX_FAILURES {
-        l.record_failure(ip("10.0.0.4"), t);
+        l.record_failure(ip("10.0.0.4"), MOVIES, t);
     }
     assert!(l.check(ip("10.0.0.4"), t).is_err());
     assert!(l.check(ip("10.0.0.5"), t).is_ok());
@@ -122,16 +125,55 @@ fn success_and_time_clear_the_record() {
     let a = ip("10.0.0.6");
     let t = Instant::now();
     for _ in 0..MAX_FAILURES - 1 {
-        l.record_failure(a, t);
+        l.record_failure(a, MOVIES, t);
     }
-    l.record_success(a);
-    assert_eq!(l.record_failure(a, t), FailureOutcome::AttemptsLeft(MAX_FAILURES - 1));
+    l.record_success(a, MOVIES);
+    assert_eq!(l.record_failure(a, MOVIES, t), FailureOutcome::AttemptsLeft(MAX_FAILURES - 1));
 
     for _ in 0..MAX_FAILURES - 2 {
-        l.record_failure(a, t);
+        l.record_failure(a, MOVIES, t);
     }
     let later = t + FORGET_AFTER + Duration::from_secs(1);
-    assert_eq!(l.record_failure(a, later), FailureOutcome::AttemptsLeft(MAX_FAILURES - 1));
+    assert_eq!(l.record_failure(a, MOVIES, later), FailureOutcome::AttemptsLeft(MAX_FAILURES - 1));
+}
+
+/// Knowing one share's password must not give extra guesses at another's.
+#[test]
+fn a_correct_password_clears_only_its_own_share() {
+    let mut l = Lockout::default();
+    let a = ip("10.0.0.7");
+    let mut t = Instant::now();
+    for _ in 0..MAX_FAILURES - 1 {
+        l.record_failure(a, PRIVATE, t);
+        l.record_success(a, MOVIES);
+    }
+    assert_eq!(l.record_failure(a, PRIVATE, t), FailureOutcome::LockedFor(FIRST_LOCK));
+
+    // Nor does it make the next lockout a short first one again.
+    t += FIRST_LOCK;
+    assert!(l.check(a, t).is_ok());
+    l.record_success(a, MOVIES);
+    for _ in 0..MAX_FAILURES - 1 {
+        l.record_failure(a, PRIVATE, t);
+    }
+    assert_eq!(l.record_failure(a, PRIVATE, t), FailureOutcome::LockedFor(REPEAT_LOCK));
+
+    // The right password for that share does clear it.
+    t += REPEAT_LOCK;
+    l.record_success(a, PRIVATE);
+    assert_eq!(l.record_failure(a, PRIVATE, t), FailureOutcome::AttemptsLeft(MAX_FAILURES - 1));
+}
+
+/// Guesses at several shares count together for the device.
+#[test]
+fn failures_on_different_shares_add_up() {
+    let mut l = Lockout::default();
+    let a = ip("10.0.0.8");
+    let t = Instant::now();
+    for i in 0..MAX_FAILURES - 1 {
+        l.record_failure(a, if i % 2 == 0 { MOVIES } else { PRIVATE }, t);
+    }
+    assert_eq!(l.record_failure(a, MOVIES, t), FailureOutcome::LockedFor(FIRST_LOCK));
 }
 
 // ---------- handshake (pure) ----------
@@ -282,4 +324,18 @@ async fn auth_params_never_contain_the_hash() {
     let v: serde_json::Value = serde_json::from_slice(&body).unwrap();
     let keys: Vec<_> = v.as_object().unwrap().keys().cloned().collect();
     assert_eq!(keys.len(), 4, "{keys:?}"); // salt, m_cost, t_cost, p_cost
+}
+
+#[tokio::test]
+async fn logging_in_to_one_share_gives_no_extra_guesses_at_another() {
+    let (tmp, share) = setup();
+    let id = share.id;
+    let private = Share::with_params("Private", tmp.path().join("shared"), "another password", FAST).unwrap();
+    let private_id = private.id;
+    let app = app_at(&AppState::new(vec![share, private], FP), client_addr());
+    for _ in 0..4 {
+        assert_eq!(login(&app, private_id, "a guess").await.unwrap_err().0, StatusCode::UNAUTHORIZED);
+        login(&app, id, PASSWORD).await.unwrap();
+    }
+    assert_eq!(login(&app, private_id, "a guess").await.unwrap_err().0, StatusCode::TOO_MANY_REQUESTS);
 }

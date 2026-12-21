@@ -3,7 +3,10 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use uuid::Uuid;
 
-use crate::kdf::{KdfError, KdfParams, PasswordVerifier};
+use crate::{
+    kdf::{KdfError, KdfParams, PasswordVerifier},
+    safe_path,
+};
 
 #[derive(Debug, thiserror::Error)]
 pub enum ShareError {
@@ -11,6 +14,8 @@ pub enum ShareError {
     BadFolder(#[source] std::io::Error),
     #[error("the selected path is not a folder")]
     NotADirectory,
+    #[error("this is R3-Drive's own data folder, which holds its private key; choose another folder")]
+    AppData,
     #[error("share name must be 1-64 characters")]
     BadName,
     #[error(transparent)]
@@ -66,6 +71,13 @@ impl Share {
         Ok(Self { id: self.id, name, root, verifier: self.verifier.clone() })
     }
 
+    /// Same folder and same password: people logged in may stay when the
+    /// owner applies changes. The salt is random and new for every password
+    /// set, so it tells whether the password was set again.
+    pub fn same_access(&self, other: &Share) -> bool {
+        self.id == other.id && self.root == other.root && self.verifier.salt() == other.verifier.salt()
+    }
+
     pub fn root(&self) -> &Path {
         &self.root
     }
@@ -84,6 +96,9 @@ fn checked(name: String, folder: &Path) -> Result<(String, PathBuf), ShareError>
     let root = std::fs::canonicalize(folder).map_err(ShareError::BadFolder)?;
     if !root.is_dir() {
         return Err(ShareError::NotADirectory);
+    }
+    if safe_path::is_app_data(&root) {
+        return Err(ShareError::AppData);
     }
     Ok((name, root))
 }

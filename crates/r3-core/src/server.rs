@@ -1,19 +1,22 @@
 use std::{
     collections::HashMap,
     net::{IpAddr, SocketAddr},
-    path::PathBuf,
-    sync::{Arc, Mutex},
+    path::{Path, PathBuf},
+    pin::Pin,
+    sync::{Arc, Mutex, RwLock, RwLockReadGuard},
+    task::{Context, Poll},
     time::{Duration, Instant, SystemTime},
 };
 
 use axum::{
-    body::Body,
+    body::{Body, Bytes},
     extract::{ConnectInfo, Path as AxPath, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
     routing::{get, post},
     Json, Router,
 };
+use hyper::body::{Frame, SizeHint};
 use hyper_util::rt::{TokioIo, TokioTimer};
 use serde::{Deserialize, Serialize};
 use tower::ServiceExt;
@@ -23,7 +26,7 @@ use uuid::Uuid;
 use crate::{
     activity::{Activity, Doing},
     auth::{
-        b64, unb64, AuthError, AuthParams, AuthState, FinishRequest, FinishResponse, StartRequest,
+        b64, unb64, Alive, AuthError, AuthParams, AuthState, FinishRequest, FinishResponse, StartRequest,
         StartResponse,
     },
     safe_path::{self, PathError},
@@ -33,7 +36,7 @@ use crate::{
 
 #[derive(Clone)]
 pub struct AppState {
-    shares: Arc<HashMap<Uuid, Share>>,
+    shares: Arc<RwLock<HashMap<Uuid, Share>>>,
     auth: Arc<AuthState>,
     activity: Arc<Activity>,
 }
@@ -42,7 +45,7 @@ impl AppState {
     /// `fingerprint`: SHA-256 of the TLS certificate this server presents.
     pub fn new(shares: Vec<Share>, fingerprint: Fingerprint) -> Self {
         Self {
-            shares: Arc::new(shares.into_iter().map(|s| (s.id, s)).collect()),
+            shares: Arc::new(RwLock::new(by_id(shares))),
             auth: Arc::new(AuthState::new(fingerprint)),
             activity: Arc::new(Activity::default()),
         }
@@ -57,9 +60,35 @@ impl AppState {
         self.activity.clone()
     }
 
-    fn share(&self, id: Uuid) -> Result<&Share, ApiError> {
-        self.shares.get(&id).ok_or(ApiError::NotFound)
+    /// Changes what is shared without disturbing anyone else: devices stay
+    /// logged in to every share that keeps its folder and password. Those in
+    /// a share that is gone, or moved, or has a new password, are cut off,
+    /// even in the middle of a file.
+    pub fn replace_shares(&self, shares: Vec<Share>) {
+        let new = by_id(shares);
+        // Held while sessions are ended, so nobody can log in to the old
+        // version of a share in between.
+        let mut current = self.shares.write().unwrap_or_else(|e| e.into_inner());
+        for (id, old) in current.iter() {
+            if !new.get(id).is_some_and(|s| s.same_access(old)) {
+                self.auth.end_share(*id);
+                self.activity.end_share(*id);
+            }
+        }
+        *current = new;
     }
+
+    fn shares(&self) -> RwLockReadGuard<'_, HashMap<Uuid, Share>> {
+        self.shares.read().unwrap_or_else(|e| e.into_inner())
+    }
+
+    fn share(&self, id: Uuid) -> Result<Share, ApiError> {
+        self.shares().get(&id).cloned().ok_or(ApiError::NotFound)
+    }
+}
+
+fn by_id(shares: Vec<Share>) -> HashMap<Uuid, Share> {
+    shares.into_iter().map(|s| (s.id, s)).collect()
 }
 
 pub fn router(state: AppState) -> Router {
@@ -117,7 +146,9 @@ impl Drop for ConnSlot {
     }
 }
 
-/// Serves the API over TLS. Plain HTTP is never offered.
+/// Serves the API over TLS. Plain HTTP is never offered. Dropping this (or
+/// aborting its task) closes every open connection too, so when sharing is
+/// turned off nothing keeps being sent.
 pub async fn serve_tls(
     listener: tokio::net::TcpListener,
     state: AppState,
@@ -126,8 +157,15 @@ pub async fn serve_tls(
     let acceptor = tokio_rustls::TlsAcceptor::from(tls);
     let app = router(state);
     let counts = Arc::new(Mutex::new(ConnCounts::default()));
+    // Owns the connections: they end when this function does.
+    let mut conns = tokio::task::JoinSet::new();
     loop {
-        let (tcp, remote) = match listener.accept().await {
+        let accepted = tokio::select! {
+            accepted = listener.accept() => accepted,
+            // Forget connections that have finished.
+            Some(_) = conns.join_next() => continue,
+        };
+        let (tcp, remote) = match accepted {
             Ok(conn) => conn,
             Err(_) => {
                 // e.g. out of file handles: back off instead of spinning.
@@ -141,7 +179,7 @@ pub async fn serve_tls(
         };
         let acceptor = acceptor.clone();
         let app = app.clone();
-        tokio::spawn(async move {
+        conns.spawn(async move {
             let _slot = slot;
             let Ok(Ok(stream)) = tokio::time::timeout(Duration::from_secs(10), acceptor.accept(tcp)).await
             else {
@@ -252,20 +290,16 @@ fn authorize(
     addr: SocketAddr,
     headers: &HeaderMap,
     query_token: Option<&str>,
-) -> Result<(), ApiError> {
+) -> Result<Alive, ApiError> {
     let token = bearer(headers).or(query_token).ok_or(ApiError::Unauthorized)?;
-    if st.auth.check_session(token, share_id, client_ip(addr), Instant::now()) {
-        Ok(())
-    } else {
-        Err(ApiError::Unauthorized)
-    }
+    st.auth.check_session(token, share_id, client_ip(addr), Instant::now()).ok_or(ApiError::Unauthorized)
 }
 
 // ---------- handlers ----------
 
 async fn list_shares(State(st): State<AppState>) -> Json<Vec<ShareInfo>> {
     let mut out: Vec<ShareInfo> = st
-        .shares
+        .shares()
         .values()
         .map(|s| ShareInfo { id: s.id, name: s.name.clone() })
         .collect();
@@ -274,7 +308,8 @@ async fn list_shares(State(st): State<AppState>) -> Json<Vec<ShareInfo>> {
 }
 
 async fn auth_params(State(st): State<AppState>, AxPath(id): AxPath<Uuid>) -> Result<Json<AuthParams>, ApiError> {
-    let v = st.share(id)?.verifier();
+    let share = st.share(id)?;
+    let v = share.verifier();
     Ok(Json(AuthParams { salt: b64(v.salt()), params: v.params() }))
 }
 
@@ -284,8 +319,10 @@ async fn auth_start(
     AxPath(id): AxPath<Uuid>,
     Json(req): Json<StartRequest>,
 ) -> Result<Json<StartResponse>, ApiError> {
-    let share = st.share(id)?;
     let msg_a = unb64(&req.msg).ok_or(ApiError::BadRequest)?;
+    // Kept locked until the login is noted, so `replace_shares` can't miss it.
+    let shares = st.shares();
+    let share = shares.get(&id).ok_or(ApiError::NotFound)?;
     let (handshake, msg_b) = st.auth.start(id, share.verifier(), client_ip(addr), &msg_a, Instant::now())?;
     Ok(Json(StartResponse { handshake, msg: b64(&msg_b) }))
 }
@@ -314,7 +351,7 @@ async fn auth_logout(
 ) -> StatusCode {
     if let Some(token) = bearer(&headers) {
         let ip = client_ip(addr);
-        if st.auth.check_session(token, id, ip, Instant::now()) {
+        if st.auth.check_session(token, id, ip, Instant::now()).is_some() {
             st.activity.end(ip, id);
         }
         st.auth.logout(token);
@@ -350,7 +387,7 @@ async fn list_dir(
     Query(q): Query<ListQuery>,
     headers: HeaderMap,
 ) -> Result<Json<Vec<Entry>>, ApiError> {
-    let share = st.share(id)?.clone();
+    let share = st.share(id)?;
     authorize(&st, id, addr, &headers, q.token.as_deref())?;
     let doing = Doing::browsing(&q.path);
     let entries = tokio::task::spawn_blocking(move || read_entries(&share, &q.path))
@@ -369,12 +406,24 @@ fn read_entries(share: &Share, rel: &str) -> Result<Vec<Entry>, ApiError> {
     let mut out = Vec::new();
     for item in std::fs::read_dir(&dir).map_err(|_| ApiError::Internal)? {
         let Ok(item) = item else { continue };
-        // Hide links that point outside the share.
-        let Ok(real) = std::fs::canonicalize(item.path()) else { continue };
-        if !real.starts_with(share.root()) {
+        let Ok(kind) = item.file_type() else { continue };
+        // `dir` is canonical and inside the share, so anything in it that
+        // isn't a link is too. Following every name to find that out would
+        // make a folder with thousands of photos take seconds.
+        let meta = if kind.is_symlink() {
+            // Hide links (and Windows junctions) that point outside the
+            // share, or at R3-Drive's own data.
+            let Ok(real) = std::fs::canonicalize(item.path()) else { continue };
+            if !real.strip_prefix(share.root()).is_ok_and(|p| !safe_path::is_app_data(p)) {
+                continue;
+            }
+            std::fs::metadata(&real)
+        } else if safe_path::is_app_data(Path::new(&item.file_name())) {
             continue;
-        }
-        let Ok(meta) = std::fs::metadata(&real) else { continue };
+        } else {
+            item.metadata()
+        };
+        let Ok(meta) = meta else { continue };
         let modified = meta
             .modified()
             .ok()
@@ -404,8 +453,8 @@ async fn get_file(
     Query(q): Query<TokenQuery>,
     req: Request,
 ) -> Result<Response, ApiError> {
-    let share = st.share(id)?.clone();
-    authorize(&st, id, addr, req.headers(), q.token.as_deref())?;
+    let share = st.share(id)?;
+    let alive = authorize(&st, id, addr, req.headers(), q.token.as_deref())?;
     let doing = Doing::file(&rel);
     let path = tokio::task::spawn_blocking(move || -> Result<PathBuf, ApiError> {
         let p = safe_path::resolve(share.root(), &rel)?;
@@ -424,9 +473,37 @@ async fn get_file(
         .oneshot(req)
         .await
         .map_err(|_| ApiError::Internal)?;
-    let mut res = res.into_response();
+    let mut res = res.into_response().map(|inner| Body::new(WhileAlive { inner, alive }));
     no_active_content(res.headers_mut());
     Ok(res)
+}
+
+/// A file being sent, for as long as the session that asked for it lasts.
+struct WhileAlive {
+    inner: Body,
+    alive: Alive,
+}
+
+impl hyper::body::Body for WhileAlive {
+    type Data = Bytes;
+    type Error = axum::Error;
+
+    fn poll_frame(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Option<Result<Frame<Bytes>, axum::Error>>> {
+        if !self.alive.is_alive() {
+            // An error, not an end: the other side must not take what it has
+            // for the whole file.
+            return Poll::Ready(Some(Err(axum::Error::new("no longer shared"))));
+        }
+        Pin::new(&mut self.inner).poll_frame(cx)
+    }
+
+    fn is_end_stream(&self) -> bool {
+        self.inner.is_end_stream()
+    }
+
+    fn size_hint(&self) -> SizeHint {
+        self.inner.size_hint()
+    }
 }
 
 /// Shared files are data, never a web page: if one is ever opened in a

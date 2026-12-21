@@ -88,12 +88,19 @@ struct Backend {
     conns: Conns,
     next_conn: AtomicU64,
     proxy: Proxy,
-    /// Files being downloaded right now, so the same file isn't written twice at once.
-    active_downloads: Arc<Mutex<HashSet<PathBuf>>>,
+    /// Files being downloaded right now (where to, and which file it is), so
+    /// the same file isn't written twice at once.
+    active_downloads: Arc<Mutex<HashMap<PathBuf, String>>>,
 }
 
 struct Running {
-    tasks: Vec<JoinHandle<()>>,
+    /// Aborting it also closes every open connection (`serve_tls`).
+    server: JoinHandle<()>,
+    responder: JoinHandle<()>,
+    /// The running server's shares and logins, so Apply can change the
+    /// folders without disturbing the people using the others.
+    state: ServerState,
+    fingerprint: Fingerprint,
     status: ServerStatus,
     /// The shares being served (with their password hashes, never the
     /// passwords), so Apply can keep a folder's password.
@@ -102,11 +109,52 @@ struct Running {
     activity: Arc<Activity>,
 }
 
+impl Running {
+    /// Apply while sharing on the same port: swaps the folders in place.
+    /// Only people in a folder that was removed, moved or given a new
+    /// password are cut off.
+    fn apply(&mut self, shares: Vec<Share>) -> ServerStatus {
+        self.state.replace_shares(shares.clone());
+        self.status = sharing_status(self.status.port, &self.fingerprint, &shares);
+        self.shares = shares;
+        self.responder.abort();
+        self.responder = announce(&self.status);
+        self.status.clone()
+    }
+}
+
 impl Drop for Running {
     fn drop(&mut self) {
-        for t in &self.tasks {
-            t.abort();
-        }
+        self.server.abort();
+        self.responder.abort();
+    }
+}
+
+/// Answers "who is sharing?" on the network. The previous answerer may still
+/// be closing (they use the same port), so this waits a moment first.
+fn announce(status: &ServerStatus) -> JoinHandle<()> {
+    let announcement = Announcement {
+        port: status.port,
+        fingerprint: status.fingerprint.clone(),
+        shares: status.shares.iter().map(|s| s.name.clone()).collect(),
+    };
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        let _ = discovery::respond(announcement).await;
+    })
+}
+
+/// What the Share tab shows while sharing: addresses, fingerprint, QR code.
+fn sharing_status(port: u16, fp: &Fingerprint, shares: &[Share]) -> ServerStatus {
+    let addrs: Vec<SocketAddr> = discovery::lan_ips().into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
+    ServerStatus {
+        running: true,
+        port,
+        addresses: addrs.iter().map(|a| a.to_string()).collect(),
+        fingerprint: format_fingerprint(fp),
+        // Every address (a phone may reach only one of them) + the fingerprint.
+        qr: (!addrs.is_empty()).then(|| qr_data_url(&discovery::qr_text(&addrs, fp))).flatten(),
+        shares: shares.iter().map(|s| ShareInfo { id: s.id, name: s.name.clone() }).collect(),
     }
 }
 
@@ -362,11 +410,15 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
     let built = tauri::async_runtime::spawn_blocking(move || build_shares(shares, ids, &current))
         .await
         .map_err(err)??;
+    let _ = std::fs::write(shares_file(&st.data_dir), serde_json::to_vec_pretty(&saved).unwrap_or_default());
+    if let Some(run) = lock(&st.server).as_mut().filter(|r| r.status.port == port) {
+        return Ok(run.apply(built));
+    }
+    // Another port (or not sharing yet): start afresh.
     if lock(&st.server).take().is_some() {
-        // Let the old listener close before binding the port again.
+        // Let the old listener close first.
         tokio::time::sleep(Duration::from_millis(300)).await;
     }
-    let _ = std::fs::write(shares_file(&st.data_dir), serde_json::to_vec_pretty(&saved).unwrap_or_default());
 
     let identity = TlsIdentity::load_or_create(&st.data_dir).map_err(err)?;
     let fp = identity.fingerprint();
@@ -375,33 +427,21 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
         .await
         .map_err(|e| format!("Could not use port {port}: {e}"))?;
     let port = listener.local_addr().map_err(err)?.port();
-    let share_names: Vec<String> = built.iter().map(|s| s.name.clone()).collect();
-    let share_list: Vec<ShareInfo> = built.iter().map(|s| ShareInfo { id: s.id, name: s.name.clone() }).collect();
-    let kept = built.clone();
-
-    let state = ServerState::new(built, fp);
-    let activity = state.activity();
+    let status = sharing_status(port, &fp, &built);
+    let state = ServerState::new(built.clone(), fp);
+    let serving = state.clone();
     let server = tauri::async_runtime::spawn(async move {
-        let _ = serve_tls(listener, state, tls).await;
+        let _ = serve_tls(listener, serving, tls).await;
     });
-    let announcement = Announcement { port, fingerprint: format_fingerprint(&fp), shares: share_names.clone() };
-    let responder = tauri::async_runtime::spawn(async move {
-        let _ = discovery::respond(announcement).await;
+    *lock(&st.server) = Some(Running {
+        server,
+        responder: announce(&status),
+        activity: state.activity(),
+        state,
+        fingerprint: fp,
+        status: status.clone(),
+        shares: built,
     });
-
-    let socket_addrs: Vec<SocketAddr> = discovery::lan_ips().into_iter().map(|ip| SocketAddr::new(ip, port)).collect();
-    let addresses: Vec<String> = socket_addrs.iter().map(|a| a.to_string()).collect();
-    // Every address (a phone may reach only one of them) + the fingerprint.
-    let qr = (!socket_addrs.is_empty()).then(|| qr_data_url(&discovery::qr_text(&socket_addrs, &fp))).flatten();
-    let status = ServerStatus {
-        running: true,
-        port,
-        addresses,
-        fingerprint: format_fingerprint(&fp),
-        qr,
-        shares: share_list,
-    };
-    *lock(&st.server) = Some(Running { tasks: vec![server, responder], status: status.clone(), shares: kept, activity });
     Ok(status)
 }
 
@@ -618,14 +658,17 @@ async fn download(
         None => st.downloads_dir.clone(),
     };
     std::fs::create_dir_all(&dir).map_err(|e| format!("Can't use {}: {e}", dir.display()))?;
+    let source = c.client.source_id(c.session.share_id, &path);
     let dest = {
         let mut active = lock(&st.active_downloads);
-        // Never over an existing file: "name (1).ext" etc. An unfinished
-        // download of the same name continues instead.
-        let dest = pick_destination(&dir, &name).ok_or_else(|| format!("Too many files named {name} already."))?;
-        if !active.insert(dest.clone()) {
+        if active.iter().any(|(to, what)| *what == source && to.parent() == Some(dir.as_path())) {
             return Err(format!("{name} is already downloading."));
         }
+        // Never over an existing file: "name (1).ext" etc. An unfinished
+        // download of the same file continues instead.
+        let dest = pick_destination(&dir, &name, &source, |p| active.contains_key(p))
+            .ok_or_else(|| format!("Too many files named {name} already."))?;
+        active.insert(dest.clone(), source);
         dest
     };
     let id = format!("{conn_id}:{path}");
@@ -904,7 +947,7 @@ pub fn run() {
                 conns,
                 next_conn: AtomicU64::new(1),
                 proxy,
-                active_downloads: Arc::new(Mutex::new(HashSet::new())),
+                active_downloads: Arc::new(Mutex::new(HashMap::new())),
             });
             let window = WebviewWindowBuilder::new(app, "main", WebviewUrl::App("index.html".into()));
             // Frameless window: the UI draws its own title bar, so the app looks
@@ -981,6 +1024,48 @@ mod tests {
                 idle_secs: 3,
             }]
         );
+    }
+
+    /// Apply keeps people logged in to folders that didn't change; Stop
+    /// (dropping `Running`) closes everything.
+    #[test]
+    fn apply_keeps_people_connected_and_stop_does_not() {
+        tauri::async_runtime::block_on(async {
+            let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+            let fast = KdfParams { m_cost: 64, t_cost: 1, p_cost: 1 };
+            let movies = Share::with_params("Movies", folder, "secret one", fast).unwrap();
+            let music = Share::with_params("Music", folder, "secret two", fast).unwrap();
+            let id = TlsIdentity::generate().unwrap();
+            let fp = id.fingerprint();
+            let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+            let addr = listener.local_addr().unwrap();
+            let state = ServerState::new(vec![movies.clone(), music.clone()], fp);
+            let (serving, tls) = (state.clone(), id.server_config().unwrap());
+            let mut run = Running {
+                server: tauri::async_runtime::spawn(async move {
+                    let _ = serve_tls(listener, serving, tls).await;
+                }),
+                responder: tauri::async_runtime::spawn(async {}),
+                activity: state.activity(),
+                state,
+                fingerprint: fp,
+                status: sharing_status(addr.port(), &fp, &[movies.clone(), music.clone()]),
+                shares: vec![movies.clone(), music.clone()],
+            };
+            let client = Client::new(addr, fp);
+            let in_movies = client.login(movies.id, "secret one").await.unwrap();
+            let in_music = client.login(music.id, "secret two").await.unwrap();
+
+            let status = run.apply(vec![movies.renamed("Films", folder).unwrap()]);
+            assert_eq!((status.running, status.port, status.shares.len()), (true, addr.port(), 1));
+            assert_eq!(status.shares[0].name, "Films");
+            assert!(client.list(&in_movies, "").await.is_ok());
+            assert!(client.list(&in_music, "").await.is_err());
+
+            drop(run);
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            assert!(client.shares().await.is_err());
+        });
     }
 
     #[test]

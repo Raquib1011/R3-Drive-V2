@@ -272,16 +272,18 @@ async fn ls(addr: &str, share: &str, path: &str) -> AnyResult<()> {
 async fn get(addr: &str, share: &str, path: &str, out: Option<PathBuf>) -> AnyResult<()> {
     let client = trusted_client(addr)?;
     let file_name = safe_file_name(path).ok_or("that path has no usable file name")?;
+    let session = login(&client, share).await?;
     // A folder: "name", or "name (1)" etc. so nothing is overwritten; an
-    // unfinished download of the same name continues. A file path: used as
+    // unfinished download of the same file continues. A file path: used as
     // given (an existing file there is not replaced).
+    let source = client.source_id(session.share_id, path);
+    let pick = |dir: PathBuf| pick_destination(&dir, &file_name, &source, |_| false);
     let dest = match out {
-        Some(p) if p.is_dir() => pick_destination(&p, &file_name),
+        Some(p) if p.is_dir() => pick(p),
         Some(p) => Some(p),
-        None => pick_destination(&portable::downloads_dir()?, &file_name),
+        None => pick(portable::downloads_dir()?),
     }
     .ok_or("too many files with that name already")?;
-    let session = login(&client, share).await?;
 
     let started = Instant::now();
     let mut last = Instant::now() - Duration::from_secs(1);

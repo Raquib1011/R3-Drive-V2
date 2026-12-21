@@ -4,6 +4,8 @@
 
 use std::path::{Component, Path, PathBuf};
 
+use crate::portable::DATA_DIR_NAME;
+
 #[derive(Debug, thiserror::Error, PartialEq, Eq)]
 pub enum PathError {
     #[error("invalid path")]
@@ -22,6 +24,8 @@ pub enum PathError {
 ///   streams) are rejected outright.
 /// - The final path is canonicalized (symlinks/junctions followed) and must
 ///   still be inside `root`, so a link pointing outside the share is blocked.
+/// - R3-Drive's own data folder (`r3-data`, with the private key) looks as if
+///   it weren't there, even when a folder or drive containing it is shared.
 pub fn resolve(root: &Path, requested: &str) -> Result<PathBuf, PathError> {
     if requested.contains('\0') {
         return Err(PathError::Invalid);
@@ -44,9 +48,16 @@ pub fn resolve(root: &Path, requested: &str) -> Result<PathBuf, PathError> {
     }
 
     let canonical = std::fs::canonicalize(&candidate).map_err(|_| PathError::NotFound)?;
-    if canonical.starts_with(root) {
-        Ok(canonical)
-    } else {
-        Err(PathError::OutsideRoot)
+    let inside = canonical.strip_prefix(root).map_err(|_| PathError::OutsideRoot)?;
+    if is_app_data(inside) {
+        return Err(PathError::NotFound);
     }
+    Ok(canonical)
+}
+
+/// Is this R3-Drive's own data folder (of any copy of the app), or something
+/// in it? Expects a canonical path, so short names and links don't hide it.
+pub fn is_app_data(path: &Path) -> bool {
+    path.components()
+        .any(|c| matches!(c, Component::Normal(n) if n.to_str().is_some_and(|n| n.eq_ignore_ascii_case(DATA_DIR_NAME))))
 }

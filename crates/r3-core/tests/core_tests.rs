@@ -8,7 +8,7 @@ use common::*;
 use r3_core::{
     safe_path::{self, PathError},
     server::{AppState, Entry},
-    share::ShareInfo,
+    share::{Share, ShareInfo},
 };
 
 // ---------- safe_path ----------
@@ -49,6 +49,61 @@ fn leading_slash_stays_inside_share() {
     let (_tmp, share) = setup();
     // "/hello.txt" is treated as relative to the share, not the filesystem root.
     assert!(safe_path::resolve(share.root(), "/hello.txt").is_ok());
+}
+
+/// R3-Drive's own data (its private key) is never shared, even when the
+/// folder or drive it sits in is.
+#[tokio::test]
+async fn app_data_is_hidden_and_unreachable() {
+    let (tmp, share) = setup();
+    let root = tmp.path().join("shared");
+    let key = root.join("Apps").join("R3-Data").join("tls");
+    std::fs::create_dir_all(&key).unwrap();
+    std::fs::write(key.join("key.der"), b"private key").unwrap();
+    std::fs::write(root.join("Apps").join("readme.txt"), b"fine").unwrap();
+
+    for path in ["Apps/R3-Data", "Apps/r3-data/tls/key.der", "Apps\\R3-DATA\\tls\\key.der", "Apps/./r3-data/tls"] {
+        assert_eq!(safe_path::resolve(share.root(), path), Err(PathError::NotFound), "{path}");
+    }
+    assert!(safe_path::resolve(share.root(), "Apps/readme.txt").is_ok());
+    // The folder itself, or anything in it, can't be picked for sharing.
+    assert!(Share::with_params("Key", &key, PASSWORD, FAST).is_err());
+
+    let id = share.id;
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
+    let token = login(&app, id, PASSWORD).await.unwrap();
+    let (status, body) = get(&app, &format!("/api/shares/{id}/list?path=Apps"), Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let names: Vec<String> = serde_json::from_slice::<Vec<Entry>>(&body).unwrap().into_iter().map(|e| e.name).collect();
+    assert_eq!(names, ["readme.txt"]);
+    let (status, _) = get(&app, &format!("/api/shares/{id}/file/Apps/r3-data/tls/key.der"), Some(&token), None).await;
+    assert_eq!(status, StatusCode::NOT_FOUND);
+}
+
+/// A junction needs no admin rights on Windows, so this always runs there.
+#[cfg(windows)]
+#[tokio::test]
+async fn listing_hides_junctions_that_leave_the_share() {
+    let (tmp, share) = setup();
+    let root = tmp.path().join("shared");
+    std::fs::create_dir_all(tmp.path().join("outside")).unwrap();
+    std::fs::create_dir_all(root.join("r3-data")).unwrap();
+    for (link, target) in [("out", tmp.path().join("outside")), ("in", root.join("sub")), ("key", root.join("r3-data"))] {
+        // mklink takes a forward slash for the start of an option.
+        let plain = |p: std::path::PathBuf| p.display().to_string().replace('/', "\\");
+        let done = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J", &plain(root.join(link)), &plain(target)])
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+    let id = share.id;
+    let app = app_at(&AppState::new(vec![share], FP), client_addr());
+    let token = login(&app, id, PASSWORD).await.unwrap();
+    let (_, body) = get(&app, &format!("/api/shares/{id}/list"), Some(&token), None).await;
+    let list: Vec<Entry> = serde_json::from_slice(&body).unwrap();
+    let names: Vec<(&str, bool)> = list.iter().map(|e| (e.name.as_str(), e.is_dir)).collect();
+    assert_eq!(names, [("in", true), ("sub", true), ("hello.txt", false)]);
 }
 
 #[test]

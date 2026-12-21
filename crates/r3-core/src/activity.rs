@@ -101,6 +101,11 @@ impl Activity {
         seen.insert((ip, share_id), (doing, now));
     }
 
+    /// Forgets everyone in a share (it was removed, or closed to them).
+    pub fn end_share(&self, share_id: Uuid) {
+        self.lock().retain(|(_, id), _| *id != share_id);
+    }
+
     /// The device logged out of the share.
     pub fn end(&self, ip: IpAddr, share_id: Uuid) {
         self.lock().remove(&(ip, share_id));

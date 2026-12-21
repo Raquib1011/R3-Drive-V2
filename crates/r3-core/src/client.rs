@@ -15,6 +15,7 @@ use hyper_util::rt::TokioIo;
 use percent_encoding::{utf8_percent_encode, NON_ALPHANUMERIC};
 use rustls::pki_types::ServerName;
 use serde::{de::DeserializeOwned, Serialize};
+use sha2::{Digest, Sha256};
 use tokio::{io::AsyncWriteExt, net::TcpStream};
 use tokio_rustls::TlsConnector;
 use uuid::Uuid;
@@ -24,7 +25,7 @@ use crate::{
         b64, unb64, AuthError, AuthParams, ClientHandshake, FinishRequest, FinishResponse, StartRequest,
         StartResponse,
     },
-    downloads,
+    downloads::{self, PartInfo},
     server::{Entry, ErrorBody},
     share::ShareInfo,
     tls::{self, Fingerprint},
@@ -342,12 +343,23 @@ impl Client {
         self.send_with_closer(Method::GET, &uri, Some(&session.token), &extra, None).await
     }
 
+    /// Names one file on one PC (its certificate, the share, the path), to
+    /// tell an unfinished download of it from one of another file.
+    pub fn source_id(&self, share_id: Uuid, remote: &str) -> String {
+        let mut h = Sha256::new();
+        h.update(self.fingerprint);
+        h.update(share_id.as_bytes());
+        h.update(encode_path(remote));
+        h.finalize().iter().map(|b| format!("{b:02x}")).collect()
+    }
+
     /// Downloads `remote` to `dest`, which must not exist yet (pick it with
     /// `downloads::pick_destination`; an existing file is never replaced).
     /// Data goes to `dest.r3part` first: if that is already there from an
-    /// interrupted download, only the rest is fetched. The file gets its
-    /// real name once complete. `progress(done, total)` is called as data
-    /// arrives. Returns the final size.
+    /// interrupted download of the same file, and the file hasn't changed,
+    /// only the rest is fetched. The file gets its real name once complete.
+    /// `progress(done, total)` is called as data arrives. Returns the final
+    /// size.
     pub async fn download(
         &self,
         session: &Session,
@@ -360,7 +372,10 @@ impl Client {
         }
         let part = downloads::partial_path(dest);
         let uri = format!("/api/shares/{}/file/{}", session.share_id, encode_path(remote));
-        let mut resume = true;
+        let source = self.source_id(session.share_id, remote);
+        // Continue only what is known to be the start of this very file.
+        let begun = PartInfo::read(dest).filter(|i| i.source == source);
+        let mut resume = begun.is_some();
         loop {
             let existing = if resume { tokio::fs::metadata(&part).await.map(|m| m.len()).unwrap_or(0) } else { 0 };
             let extra = if existing > 0 {
@@ -376,11 +391,29 @@ impl Client {
                 .and_then(|v| v.to_str().ok())
                 .and_then(|v| v.parse().ok());
 
+            let modified = res.headers().get(header::LAST_MODIFIED).and_then(|v| v.to_str().ok()).map(str::to_string);
+            let now = |done: u64| PartInfo {
+                source: source.clone(),
+                total: len.map(|n| n + done),
+                modified: modified.clone(),
+            };
+
             let (mut file, mut done) = match status {
-                StatusCode::PARTIAL_CONTENT if existing > 0 && range_start(res.headers()) == Some(existing) => {
+                StatusCode::PARTIAL_CONTENT
+                    if existing > 0
+                        && range_start(res.headers()) == Some(existing)
+                        && begun.as_ref() == Some(&now(existing)) =>
+                {
                     (tokio::fs::OpenOptions::new().append(true).open(&part).await?, existing)
                 }
-                StatusCode::OK => (tokio::fs::File::create(&part).await?, 0),
+                StatusCode::OK => {
+                    // Emptied first, then the note, then data: however this
+                    // is interrupted, a note never vouches for other data.
+                    let file = tokio::fs::File::create(&part).await?;
+                    let note = serde_json::to_vec(&now(0)).map_err(protocol)?;
+                    tokio::fs::write(downloads::info_path(dest), note).await?;
+                    (file, 0)
+                }
                 // The unfinished part doesn't match the file on the server
                 // (it changed, or got smaller): start over, once.
                 StatusCode::PARTIAL_CONTENT | StatusCode::RANGE_NOT_SATISFIABLE if resume => {
@@ -412,6 +445,7 @@ impl Client {
                 return Err(ClientError::Exists(dest.to_path_buf()));
             }
             tokio::fs::rename(&part, dest).await?;
+            let _ = tokio::fs::remove_file(downloads::info_path(dest)).await;
             return Ok(done);
         }
     }
