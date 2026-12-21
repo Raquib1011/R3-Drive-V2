@@ -2,6 +2,7 @@
 name = "r3-desktop"
 version.workspace = true
 edition.workspace = true
+license.workspace = true
 description = "R3-Drive desktop app"
 
 # The app is a library so Android can load it; main.rs is the Windows exe.

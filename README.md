@@ -142,3 +142,18 @@ Besides the Rust crates (see `Cargo.lock`), the Android app includes:
 - [Media3](https://developer.android.com/media/media3) (ExoPlayer, UI) and [CameraX](https://developer.android.com/media/camera/camerax), from Google, Apache-2.0.
 - [ZXing](https://github.com/zxing/zxing) core (QR code reader), Apache-2.0.
 - [media3-ffmpeg-decoder](https://github.com/putdotio/media3-ffmpeg-decoder) by put.io: Media3's FFmpeg audio module (Apache-2.0) built with [FFmpeg](https://ffmpeg.org), which is licensed under the LGPL 2.1 or later; this build has no GPL or non-free parts. The FFmpeg source it was built from is published next to it on Maven Central as `io.put:media3-ffmpeg-decoder:<version>`, file `media3-ffmpeg-decoder-<version>-ffmpeg-source.tar.xz`; the version used is in `crates/r3-desktop/gen/android/app/build.gradle.kts`. FFmpeg's licence text and build details are inside the APK under `META-INF/media3-ffmpeg-decoder/`.
+
+## Fonts
+
+The interface bundles [Rubik](https://github.com/googlefonts/rubik) and [DM Mono](https://github.com/googlefonts/dm-mono), both under the SIL Open Font License 1.1. Their licence texts are next to the font files in `crates/r3-ui/fonts/`.
+
+## Licence
+
+R3-Drive is licensed under either of
+
+- Apache License, Version 2.0 ([LICENSE-APACHE](LICENSE-APACHE))
+- MIT License ([LICENSE-MIT](LICENSE-MIT))
+
+at your option.
+
+Unless you explicitly state otherwise, any contribution you intentionally submit for inclusion in this project, as defined in the Apache-2.0 licence, is dual licensed as above, without any additional terms or conditions.
