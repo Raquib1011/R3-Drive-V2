@@ -174,3 +174,48 @@ async fn unknown_share_is_404() {
     let (status, _) = get(&app, &uri, Some("whatever"), None).await;
     assert_eq!(status, StatusCode::NOT_FOUND);
 }
+
+// ---------- who's here ----------
+
+#[tokio::test]
+async fn whos_here_lists_checked_requests_and_forgets_on_logout() {
+    use axum::http::{header, Method};
+    use r3_core::activity::Doing;
+    use std::time::Instant;
+
+    let (_tmp, share) = setup();
+    let id = share.id;
+    let state = AppState::new(vec![share], FP);
+    let app = app_at(&state, client_addr());
+    let here = || state.activity().now(Instant::now());
+
+    // Nothing for a device that isn't logged in, or that gets a path wrong.
+    let (status, _) = get(&app, &format!("/api/shares/{id}/list?path=sub"), None, None).await;
+    assert_eq!(status, StatusCode::UNAUTHORIZED);
+    let token = login(&app, id, PASSWORD).await.unwrap();
+    let (status, _) = get(&app, &format!("/api/shares/{id}/list?path=../"), Some(&token), None).await;
+    assert_ne!(status, StatusCode::OK);
+    assert!(here().is_empty());
+
+    let (status, _) = get(&app, &format!("/api/shares/{id}/list?path=sub"), Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    let list = here();
+    assert_eq!(list.len(), 1);
+    assert_eq!(list[0].ip, client_addr().ip());
+    assert_eq!(list[0].share_id, id);
+    assert_eq!(list[0].doing, Doing::Browsing { path: "sub".into() });
+
+    let (status, _) = get(&app, &format!("/api/shares/{id}/file/sub/inner.txt"), Some(&token), None).await;
+    assert_eq!(status, StatusCode::OK);
+    assert_eq!(here()[0].doing, Doing::File { name: "inner.txt".into() });
+
+    // Someone else's logout with a made-up token changes nothing.
+    let other = app_at(&state, other_addr());
+    let fake = vec![(header::AUTHORIZATION, "Bearer not-a-token".to_string())];
+    send(&other, Method::POST, &format!("/api/shares/{id}/auth/logout"), &fake, None).await;
+    assert_eq!(here().len(), 1);
+
+    let mine = vec![(header::AUTHORIZATION, format!("Bearer {token}"))];
+    send(&app, Method::POST, &format!("/api/shares/{id}/auth/logout"), &mine, None).await;
+    assert!(here().is_empty());
+}

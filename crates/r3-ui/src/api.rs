@@ -246,3 +246,22 @@ pub struct Progress {
     pub finished: bool,
     pub error: Option<String>,
 }
+
+/// What a device using this PC's shares did last (`whos_here`).
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+pub enum Doing {
+    Browsing { path: String },
+    File { name: String },
+}
+
+/// A device using one of this PC's shares right now. Read from this PC's own
+/// backend; nothing here comes over the network as a list.
+#[derive(Deserialize, Clone, PartialEq, Debug)]
+pub struct Visitor {
+    pub ip: String,
+    pub share_id: String,
+    pub share: String,
+    pub doing: Doing,
+    pub idle_secs: u64,
+}

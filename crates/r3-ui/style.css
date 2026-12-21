@@ -274,7 +274,7 @@ input:focus-visible { outline: 2px solid var(--ink-2); outline-offset: 1px; }
 
 main { flex: 1; min-width: 0; overflow: auto; padding: 14px 24px 24px 22px; }
 .page { display: none; }
-.page.active { display: flex; flex-direction: column; min-height: 100%; }
+.page.active { display: flex; flex-direction: column; min-height: 100%; animation: rise .18s ease-out; }
 h1 { font: 800 28px/1.2 var(--font); margin: 0 0 6px; }
 h2 { font: 700 18px/1.3 var(--font); margin: 0 0 10px; color: var(--ink); }
 
@@ -300,10 +300,15 @@ h2 { font: 700 18px/1.3 var(--font); margin: 0 0 10px; color: var(--ink); }
   background: var(--track); box-shadow: var(--sunken); transition: background 200ms;
 }
 .switch .knob {
-  position: absolute; top: 6px; left: 6px; width: 48px; height: 48px; border-radius: 50%;
+  position: absolute; top: 6px; left: 6px; width: 48px; height: 48px; border-radius: 99px;
   background: var(--ink-2); box-shadow: inset 0 1px 0 #ffffff2a, 0 4px 0 var(--edge);
-  transition: left 220ms ease-out, background 200ms, transform 80ms ease-out, box-shadow 80ms ease-out;
+  transition: background 200ms, transform 80ms ease-out, box-shadow 80ms ease-out;
 }
+/* toggle squash: once used, the knob stretches as it slides and lands round */
+.switch.anim[aria-checked="true"] .knob { animation: knob-on 220ms ease-out; }
+.switch.anim[aria-checked="false"] .knob { animation: knob-off 220ms ease-out; }
+@keyframes knob-on { from { left: 6px; } 45% { width: 64px; } to { left: 58px; } }
+@keyframes knob-off { from { left: 58px; } 45% { width: 64px; } to { left: 6px; } }
 .switch[aria-checked="true"] { background: var(--live); box-shadow: inset 0 3px 6px #0003; }
 .switch[aria-checked="true"] .knob { left: 58px; background: var(--ink); }
 .switch:active:not(:disabled) .knob { transform: translateY(3px); box-shadow: inset 0 1px 0 #ffffff2a, 0 1px 0 var(--edge); }
@@ -517,6 +522,10 @@ select {
 }
 .dl .state { font: 500 12px var(--mono); color: var(--muted); text-align: right; }
 .dl.done .bar > div, .m-dl.done .bar > div { background: var(--live); }
+/* the stripes slide slowly while a download runs (one stripe period per loop) */
+.bar > div, .m-pill .bar > span { animation: stripes 1.4s linear infinite; }
+.dl:is(.done, .failed) .bar > div, .m-dl:is(.done, .failed) .bar > div { animation: none; }
+@keyframes stripes { from { background-position: 0 0; } to { background-position: 28.28px 0; } }
 .dl.done .state { color: var(--live-ink); }
 .dl.failed .state { color: var(--coral-ink); }
 
@@ -547,6 +556,35 @@ select {
 .dlg-title .tile { width: 40px; height: 40px; }
 .player-hint { color: var(--muted); font-size: 13px; margin: 12px 0 0 !important; }
 video { width: 100%; max-height: 68vh; background: #000; border-radius: var(--r-md); }
+
+/* ---------- hold to confirm ----------
+   Stop sharing and removing a shared folder: a darker fill sweeps across the
+   key while it is held (HOLD_MS in util.rs); letting go drains it back. */
+.hold { position: relative; overflow: hidden; user-select: none; -webkit-user-select: none; -webkit-touch-callout: none; touch-action: manipulation; }
+.hold > .hold-fill {
+  position: absolute; inset: 0; pointer-events: none; transform: scaleX(0); transform-origin: left;
+  background: color-mix(in srgb, var(--coral) 42%, transparent); transition: transform 200ms ease-out;
+}
+.btn.primary.hold > .hold-fill { background: #0000003a; }
+.switch.hold > .hold-fill { background: color-mix(in srgb, var(--coral) 70%, transparent); }
+.hold.holding > .hold-fill { transform: scaleX(1); transition: transform 1000ms linear; }
+.hold > :not(.hold-fill) { position: relative; }
+.switch.hold > .knob { position: absolute; }
+
+/* ---------- who's here ---------- */
+.here { margin-top: 30px; }
+.here h2 { margin-bottom: 12px; }
+.here-list { list-style: none; margin: 0; padding: 0; display: flex; flex-direction: column; gap: 8px; }
+.here-row {
+  display: flex; align-items: center; gap: 14px; min-height: 48px; padding: 8px 16px;
+  border-radius: var(--r-md); background: var(--inset); box-shadow: var(--sunken);
+}
+.live-dot { width: 10px; height: 10px; border-radius: 50%; background: var(--live); flex: none; }
+.here-row .ip { flex: none; min-width: 120px; font-size: 13.5px; color: var(--ink); }
+.here-row .what { flex: 1; min-width: 0; color: var(--ink-2); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.here-row .when { flex: none; font-size: 12.5px; color: var(--muted); }
+.here-empty { margin: 0; color: var(--muted); }
+.folder-meta .watching { white-space: nowrap; }
 
 /* ---------- narrow windows (down to the 820x560 minimum) ---------- */
 @media (max-width: 980px) {
@@ -605,7 +643,7 @@ video { width: 100%; max-height: 68vh; background: #000; border-radius: var(--r-
   box-shadow: 0 2px 0 var(--coral-edge);
 }
 
-.m-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 20px 30px; display: flex; flex-direction: column; gap: 18px; }
+.m-body { flex: 1; min-height: 0; overflow-y: auto; padding: 14px 20px 30px; display: flex; flex-direction: column; gap: 18px; animation: rise .18s ease-out; }
 .m-dim { opacity: .55; transition: opacity .15s; }
 
 /* the big coral key on the first screen */
@@ -772,4 +810,7 @@ video { width: 100%; max-height: 68vh; background: #000; border-radius: var(--r-
   .crumb:active, .rail-pc:active, .rail-share:active,
   button.folder:active .folder-tab, button.folder:active .folder-body,
   .switch:active:not(:disabled) .knob { transform: none; }
+  /* hold to confirm still works: no sweep, an outline while held */
+  .hold > .hold-fill { display: none; }
+  .hold.holding { outline: 3px dashed var(--coral); outline-offset: 3px; }
 }

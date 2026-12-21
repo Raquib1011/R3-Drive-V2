@@ -21,6 +21,7 @@ use tower_http::services::ServeFile;
 use uuid::Uuid;
 
 use crate::{
+    activity::{Activity, Doing},
     auth::{
         b64, unb64, AuthError, AuthParams, AuthState, FinishRequest, FinishResponse, StartRequest,
         StartResponse,
@@ -34,6 +35,7 @@ use crate::{
 pub struct AppState {
     shares: Arc<HashMap<Uuid, Share>>,
     auth: Arc<AuthState>,
+    activity: Arc<Activity>,
 }
 
 impl AppState {
@@ -42,11 +44,17 @@ impl AppState {
         Self {
             shares: Arc::new(shares.into_iter().map(|s| (s.id, s)).collect()),
             auth: Arc::new(AuthState::new(fingerprint)),
+            activity: Arc::new(Activity::default()),
         }
     }
 
     pub fn auth(&self) -> &AuthState {
         &self.auth
+    }
+
+    /// Who is using the shares right now (for this PC's own screen only).
+    pub fn activity(&self) -> Arc<Activity> {
+        self.activity.clone()
     }
 
     fn share(&self, id: Uuid) -> Result<&Share, ApiError> {
@@ -298,8 +306,17 @@ async fn auth_finish(
     }))
 }
 
-async fn auth_logout(State(st): State<AppState>, headers: HeaderMap) -> StatusCode {
+async fn auth_logout(
+    State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxPath(id): AxPath<Uuid>,
+    headers: HeaderMap,
+) -> StatusCode {
     if let Some(token) = bearer(&headers) {
+        let ip = client_ip(addr);
+        if st.auth.check_session(token, id, ip, Instant::now()) {
+            st.activity.end(ip, id);
+        }
         st.auth.logout(token);
     }
     StatusCode::NO_CONTENT
@@ -335,9 +352,11 @@ async fn list_dir(
 ) -> Result<Json<Vec<Entry>>, ApiError> {
     let share = st.share(id)?.clone();
     authorize(&st, id, addr, &headers, q.token.as_deref())?;
+    let doing = Doing::browsing(&q.path);
     let entries = tokio::task::spawn_blocking(move || read_entries(&share, &q.path))
         .await
         .map_err(|_| ApiError::Internal)??;
+    st.activity.record(client_ip(addr), id, doing, Instant::now());
     Ok(Json(entries))
 }
 
@@ -387,6 +406,7 @@ async fn get_file(
 ) -> Result<Response, ApiError> {
     let share = st.share(id)?.clone();
     authorize(&st, id, addr, req.headers(), q.token.as_deref())?;
+    let doing = Doing::file(&rel);
     let path = tokio::task::spawn_blocking(move || -> Result<PathBuf, ApiError> {
         let p = safe_path::resolve(share.root(), &rel)?;
         if p.is_file() {
@@ -397,6 +417,7 @@ async fn get_file(
     })
     .await
     .map_err(|_| ApiError::Internal)??;
+    st.activity.record(client_ip(addr), id, doing, Instant::now());
 
     // ServeFile handles Range (seeking/resume), ETag and Content-Type.
     let res = ServeFile::new(path)

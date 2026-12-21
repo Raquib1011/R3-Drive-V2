@@ -4,8 +4,8 @@
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
-    api::{call, NoArgs, SavedShare, ServerStatus, ShareInput, StartArgs, TitleArgs},
-    util::{clean_path, folder_class, icons, middle_ellipsis, Fingerprint, Icon, PasswordInput},
+    api::{call, Doing, NoArgs, SavedShare, ServerStatus, ShareInput, StartArgs, TitleArgs, Visitor},
+    util::{clean_path, folder_class, icons, middle_ellipsis, Fingerprint, Hold, HoldButton, Icon, PasswordInput},
 };
 
 const MIN_PASSWORD: usize = 6;
@@ -217,6 +217,38 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
         });
     };
 
+    // Who's here: read from this PC's own backend every few seconds while
+    // sharing (a local command; nothing is asked of other devices).
+    let visitors = RwSignal::new(Vec::<Visitor>::new());
+    set_interval(
+        move || {
+            if status.with_untracked(|s| s.running) {
+                spawn_local(async move {
+                    if let Ok(v) = call::<Vec<Visitor>>("whos_here", NoArgs {}).await {
+                        if visitors.with_untracked(|cur| *cur != v) {
+                            visitors.set(v);
+                        }
+                    }
+                });
+            } else if !visitors.with_untracked(Vec::is_empty) {
+                visitors.set(Vec::new());
+            }
+        },
+        std::time::Duration::from_secs(3),
+    );
+
+    // The switch's knob squashes as it moves, but only once the user has
+    // used it (not when the page first draws).
+    let animate = RwSignal::new(false);
+    // Turning sharing off is press and hold, on the switch too.
+    let off_hold = Hold::new(move || {
+        animate.set(true);
+        stop();
+    });
+    // The click that ends a press on the switch must not turn sharing on again.
+    let skip_click = StoredValue::new(false);
+    let held_by_key = StoredValue::new(false);
+
     let folder_count = move || {
         status.with(|s| match s.shares.len() {
             1 => "1 folder, ready for friends".to_string(),
@@ -228,14 +260,47 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
         <section class="hero" class:on=running>
             <div class="switch-col">
                 <button class="switch" role="switch" aria-label="Sharing"
+                    class:anim=move || animate.get()
+                    class:hold=running
+                    class:holding=move || off_hold.holding.get()
                     aria-checked=move || running().to_string()
                     disabled=move || busy.get() || (!running() && blocked.get().is_some())
-                    title=move || if running() { String::from("Stop sharing") } else { blocked.get().unwrap_or_else(|| "Start sharing".into()) }
-                    on:click=move |_| if running() { stop() } else { start() }>
+                    title=move || if running() { String::from("Press and hold to stop sharing") } else { blocked.get().unwrap_or_else(|| "Start sharing".into()) }
+                    on:pointerdown=move |ev| if running() && ev.button() == 0 {
+                        skip_click.set_value(true);
+                        off_hold.start();
+                    }
+                    on:pointerup=move |_| off_hold.stop()
+                    on:pointerleave=move |_| off_hold.stop()
+                    on:pointercancel=move |_| off_hold.stop()
+                    on:blur=move |_| off_hold.stop()
+                    on:contextmenu=|ev| ev.prevent_default()
+                    on:keydown=move |ev| if running() && off_hold.key_down(&ev) { held_by_key.set_value(true) }
+                    on:keyup=move |ev| if held_by_key.get_value() {
+                        held_by_key.set_value(false);
+                        off_hold.key_up(&ev);
+                    }
+                    on:click=move |_| {
+                        if skip_click.get_value() {
+                            skip_click.set_value(false);
+                        } else if !running() {
+                            animate.set(true);
+                            start();
+                        }
+                    }>
+                    <span class="hold-fill" aria-hidden="true"></span>
                     <span class="knob"></span>
                 </button>
-                <span class="switch-label">
-                    {move || if busy.get() { "Starting…" } else if running() { "Sharing is on" } else { "Sharing is off" }}
+                <span class="switch-label" aria-live="polite">
+                    {move || if busy.get() {
+                        "Starting…"
+                    } else if off_hold.holding.get() {
+                        "Keep holding to stop…"
+                    } else if running() {
+                        "Sharing is on"
+                    } else {
+                        "Sharing is off"
+                    }}
                 </span>
             </div>
 
@@ -296,9 +361,33 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
         >
             <div class="shelf">
                 <For each=move || rows.get() key=|r| r.id children=move |r| view! {
-                    <FolderCard r=r rows=rows status=status error=error />
+                    <FolderCard r=r rows=rows status=status visitors=visitors error=error />
                 } />
             </div>
+        </Show>
+
+        <Show when=running>
+            <section class="here" aria-labelledby="here-title">
+                <h2 id="here-title">"Who's here"</h2>
+                {move || {
+                    let list = visitors.get();
+                    if list.is_empty() {
+                        return view! { <p class="here-empty">"Nobody right now. Devices show up here while they use a folder."</p> }.into_any();
+                    }
+                    view! {
+                        <ul class="here-list">
+                            {list.into_iter().map(|v| view! {
+                                <li class="here-row">
+                                    <span class="live-dot" aria-hidden="true"></span>
+                                    <span class="mono ip">{v.ip.clone()}</span>
+                                    <span class="what">{doing_text(&v)}</span>
+                                    <span class="when">{ago(v.idle_secs)}</span>
+                                </li>
+                            }).collect_view()}
+                        </ul>
+                    }.into_any()
+                }}
+            </section>
         </Show>
 
         <div class="share-foot">
@@ -328,12 +417,13 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
                     }
                 >
                     <Show when=dirty>
-                        <button class="btn primary big" disabled=move || busy.get() || blocked.get().is_some()
+                        <button class="btn save big" disabled=move || busy.get() || blocked.get().is_some()
                             on:click=move |_| start()>
                             {move || if busy.get() { "Applying…" } else { "Apply changes" }}
                         </button>
                     </Show>
-                    <button class="btn danger big" on:click=move |_| stop()>"Stop sharing"</button>
+                    <HoldButton class="btn primary big" label="Hold to stop sharing"
+                        on_done=Callback::new(move |_| { animate.set(true); stop(); }) />
                 </Show>
             </div>
         </div>
@@ -344,7 +434,13 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
 /// One folder on the shelf. While shared it shows what friends get; to add or
 /// change one it opens into a form on the folder itself.
 #[component]
-fn FolderCard(r: Row, rows: RwSignal<Vec<Row>>, status: RwSignal<ServerStatus>, error: RwSignal<String>) -> impl IntoView {
+fn FolderCard(
+    r: Row,
+    rows: RwSignal<Vec<Row>>,
+    status: RwSignal<ServerStatus>,
+    visitors: RwSignal<Vec<Visitor>>,
+    error: RwSignal<String>,
+) -> impl IntoView {
     let shared = move || status.with(|s| s.running && s.shares.iter().any(|f| f.id == r.share_id.get()));
     let as_form = move || !shared() || r.editing.get();
     let class = move || {
@@ -367,7 +463,17 @@ fn FolderCard(r: Row, rows: RwSignal<Vec<Row>>, status: RwSignal<ServerStatus>, 
             }
         });
     };
-    let remove = move |_| rows.update(|v| v.retain(|x| x.id != r.id));
+    let remove = move || rows.update(|v| v.retain(|x| x.id != r.id));
+    // Devices in this folder right now.
+    let watching = move || {
+        let id = r.share_id.get();
+        visitors.with(|list| {
+            let mut ips: Vec<&str> = list.iter().filter(|v| v.share_id == id).map(|v| v.ip.as_str()).collect();
+            ips.sort_unstable();
+            ips.dedup();
+            ips.len()
+        })
+    };
     let placeholder = Signal::derive(move || {
         if shared() { "New password (optional)".to_string() } else { "Password, 6+ characters".to_string() }
     });
@@ -389,6 +495,9 @@ fn FolderCard(r: Row, rows: RwSignal<Vec<Row>>, status: RwSignal<ServerStatus>, 
                         <span class="folder-path mono" title=move || r.folder.get()>{move || middle_ellipsis(&r.folder.get(), 34)}</span>
                         <div class="folder-meta">
                             <span>{move || if r.password.with(|p| p.is_empty()) { "Password set" } else { "New password, not applied yet" }}</span>
+                            <Show when=move || { watching() > 0 }>
+                                <span class="watching">{move || format!("{} watching", watching())}</span>
+                            </Show>
                         </div>
                     }
                 >
@@ -400,10 +509,20 @@ fn FolderCard(r: Row, rows: RwSignal<Vec<Row>>, status: RwSignal<ServerStatus>, 
                                 r.name_touched.set(!v.trim().is_empty());
                                 r.name.set(v);
                             } />
-                        <button class="icon-btn small" title="Remove this folder" aria-label=move || format!("Remove {}", label())
-                            on:click=remove>
-                            <Icon d=icons::CLOSE />
-                        </button>
+                        // Removing a folder others may be using needs a press and hold.
+                        {move || if shared() {
+                            view! {
+                                <HoldButton class="icon-btn small" icon=icons::CLOSE label=format!("Remove {}", label())
+                                    on_done=Callback::new(move |_| remove()) />
+                            }.into_any()
+                        } else {
+                            view! {
+                                <button class="icon-btn small" title="Remove this folder" aria-label=format!("Remove {}", label())
+                                    on:click=move |_| remove()>
+                                    <Icon d=icons::CLOSE />
+                                </button>
+                            }.into_any()
+                        }}
                     </div>
                     <div class="ff-row">
                         <input class="f-folder mono" placeholder="Folder, e.g. D:\\Movies" spellcheck="false" aria-label="Folder on this PC"
@@ -420,5 +539,23 @@ fn FolderCard(r: Row, rows: RwSignal<Vec<Row>>, status: RwSignal<ServerStatus>, 
                 </Show>
             </div>
         </article>
+    }
+}
+
+/// "Looking in Movies › Marvel", "Opened Thunderbolts.mkv in Movies".
+fn doing_text(v: &Visitor) -> String {
+    match &v.doing {
+        Doing::Browsing { path } if path.is_empty() => format!("Looking in {}", v.share),
+        Doing::Browsing { path } => format!("Looking in {} › {}", v.share, path.replace('/', " › ")),
+        Doing::File { name } => format!("Opened {name} in {}", v.share),
+    }
+}
+
+/// How long ago a device last did something.
+fn ago(secs: u64) -> String {
+    match secs {
+        0..=14 => "now".into(),
+        15..=59 => format!("{secs} s ago"),
+        _ => "1 min ago".into(),
     }
 }

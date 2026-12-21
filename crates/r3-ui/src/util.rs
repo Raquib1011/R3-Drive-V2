@@ -317,3 +317,105 @@ mod tests {
         assert!(!Kind::of("a.jpg", false).playable());
     }
 }
+
+// ---------- hold to confirm ----------
+
+/// How long a destructive key must be held.
+pub const HOLD_MS: u64 = 1000;
+
+/// Press and hold to confirm: `done` runs only if the press lasts `HOLD_MS`.
+/// Letting go earlier, or moving off, does nothing. All signals: `Copy`.
+#[derive(Clone, Copy)]
+pub struct Hold {
+    pub holding: RwSignal<bool>,
+    timer: StoredValue<Option<TimeoutHandle>>,
+    done: Callback<()>,
+}
+
+impl Hold {
+    pub fn new(done: impl Fn() + Send + Sync + 'static) -> Self {
+        Self { holding: RwSignal::new(false), timer: StoredValue::new(None), done: Callback::new(move |_| done()) }
+    }
+
+    pub fn start(self) {
+        if self.holding.get_untracked() {
+            return;
+        }
+        self.holding.set(true);
+        let handle = set_timeout_with_handle(
+            move || {
+                self.timer.set_value(None);
+                if self.holding.get_untracked() {
+                    self.holding.set(false);
+                    self.done.run(());
+                }
+            },
+            std::time::Duration::from_millis(HOLD_MS),
+        );
+        self.timer.set_value(handle.ok());
+    }
+
+    pub fn stop(self) {
+        self.holding.set(false);
+        if let Some(h) = self.timer.get_value() {
+            h.clear();
+        }
+        self.timer.set_value(None);
+    }
+
+    /// Space or Enter held on the keyboard works like a press.
+    pub fn key_down(self, ev: &leptos::ev::KeyboardEvent) -> bool {
+        if matches!(ev.key().as_str(), " " | "Enter") {
+            ev.prevent_default();
+            if !ev.repeat() {
+                self.start();
+            }
+            return true;
+        }
+        false
+    }
+
+    pub fn key_up(self, ev: &leptos::ev::KeyboardEvent) {
+        if matches!(ev.key().as_str(), " " | "Enter") {
+            ev.prevent_default();
+            self.stop();
+        }
+    }
+}
+
+/// A key that must be held to act (stop sharing, remove a shared folder).
+/// A darker fill sweeps across it while held; the label says to keep holding.
+/// With `icon`, the key shows the icon and `label` is its name.
+#[component]
+pub fn HoldButton(
+    #[prop(into)] class: String,
+    #[prop(into)] label: String,
+    #[prop(optional)] icon: Option<&'static str>,
+    #[prop(into)] on_done: Callback<()>,
+) -> impl IntoView {
+    let hold = Hold::new(move || on_done.run(()));
+    let name = format!("{label} (press and hold)");
+    let shown = label.clone();
+    view! {
+        <button type="button" class=format!("{class} hold") class:holding=move || hold.holding.get()
+            aria-label=name.clone() title=name
+            on:pointerdown=move |ev| if ev.button() == 0 { hold.start() }
+            on:pointerup=move |_| hold.stop()
+            on:pointerleave=move |_| hold.stop()
+            on:pointercancel=move |_| hold.stop()
+            on:blur=move |_| hold.stop()
+            on:contextmenu=|ev| ev.prevent_default()
+            on:keydown=move |ev| { hold.key_down(&ev); }
+            on:keyup=move |ev| hold.key_up(&ev)>
+            <span class="hold-fill" aria-hidden="true"></span>
+            {match icon {
+                Some(d) => view! { <Icon d=d /> }.into_any(),
+                None => view! {
+                    <span class="hold-label" aria-hidden="true">
+                        {move || if hold.holding.get() { "Keep holding…".to_string() } else { shown.clone() }}
+                    </span>
+                }.into_any(),
+            }}
+        </button>
+    }
+}

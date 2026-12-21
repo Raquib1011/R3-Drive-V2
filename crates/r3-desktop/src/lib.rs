@@ -60,6 +60,7 @@ use r3_core::{
     downloads::{pick_destination, safe_file_name},
     kdf::KdfParams,
     known::KnownServers,
+    activity::{Activity, Doing},
     server::{serve_tls, AppState as ServerState, Entry},
     share::{Share, ShareInfo},
     tls::{format_fingerprint, parse_fingerprint, Fingerprint, TlsIdentity},
@@ -97,6 +98,8 @@ struct Running {
     /// The shares being served (with their password hashes, never the
     /// passwords), so Apply can keep a folder's password.
     shares: Vec<Share>,
+    /// Who is using the shares (read by `whos_here`, never sent anywhere).
+    activity: Arc<Activity>,
 }
 
 impl Drop for Running {
@@ -287,6 +290,42 @@ async fn pick_folder(title: Option<String>) -> CmdResult<Option<String>> {
     Err("Choosing a folder isn't available on the phone yet.".into())
 }
 
+/// A device using one of this PC's shares, for "Who's here".
+#[derive(Debug, Serialize, PartialEq)]
+struct Visitor {
+    ip: String,
+    share_id: String,
+    share: String,
+    doing: Doing,
+    idle_secs: u64,
+}
+
+/// Who is using this PC's shares right now. A local command for this PC's
+/// own window: the list is never sent over the network.
+#[tauri::command]
+fn whos_here(st: State<'_, Backend>) -> Vec<Visitor> {
+    let server = lock(&st.server);
+    let Some(run) = server.as_ref() else { return Vec::new() };
+    visitors(&run.activity, &run.shares, Instant::now())
+}
+
+fn visitors(activity: &Activity, shares: &[Share], now: Instant) -> Vec<Visitor> {
+    activity
+        .now(now)
+        .into_iter()
+        .filter_map(|v| {
+            let share = shares.iter().find(|s| s.id == v.share_id)?;
+            Some(Visitor {
+                ip: v.ip.to_string(),
+                share_id: v.share_id.to_string(),
+                share: share.name.clone(),
+                doing: v.doing,
+                idle_secs: v.idle_secs,
+            })
+        })
+        .collect()
+}
+
 #[tauri::command]
 fn server_status(st: State<'_, Backend>) -> ServerStatus {
     lock(&st.server).as_ref().map(|r| r.status.clone()).unwrap_or_default()
@@ -340,8 +379,10 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
     let share_list: Vec<ShareInfo> = built.iter().map(|s| ShareInfo { id: s.id, name: s.name.clone() }).collect();
     let kept = built.clone();
 
+    let state = ServerState::new(built, fp);
+    let activity = state.activity();
     let server = tauri::async_runtime::spawn(async move {
-        let _ = serve_tls(listener, ServerState::new(built, fp), tls).await;
+        let _ = serve_tls(listener, state, tls).await;
     });
     let announcement = Announcement { port, fingerprint: format_fingerprint(&fp), shares: share_names.clone() };
     let responder = tauri::async_runtime::spawn(async move {
@@ -360,7 +401,7 @@ async fn start_server(st: State<'_, Backend>, shares: Vec<ShareInput>, port: u16
         qr,
         shares: share_list,
     };
-    *lock(&st.server) = Some(Running { tasks: vec![server, responder], status: status.clone(), shares: kept });
+    *lock(&st.server) = Some(Running { tasks: vec![server, responder], status: status.clone(), shares: kept, activity });
     Ok(status)
 }
 
@@ -886,6 +927,7 @@ pub fn run() {
             new_share_id,
             pick_folder,
             server_status,
+            whos_here,
             start_server,
             stop_server,
             my_addresses,
@@ -915,6 +957,31 @@ pub fn run() {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn whos_here_names_each_share_and_skips_ones_no_longer_shared() {
+        let folder = Path::new(env!("CARGO_MANIFEST_DIR"));
+        let fast = KdfParams { m_cost: 64, t_cost: 1, p_cost: 1 };
+        let movies = Share::with_id(Uuid::new_v4(), "Movies", folder, "secret one", fast).unwrap();
+        let gone = Uuid::new_v4();
+        let activity = Activity::default();
+        let now = Instant::now();
+        let phone: std::net::IpAddr = "192.168.0.42".parse().unwrap();
+        activity.record(phone, movies.id, Doing::file("Marvel/Thunderbolts.mkv"), now);
+        activity.record(phone, gone, Doing::browsing(""), now);
+
+        let list = visitors(&activity, &[movies.clone()], now + Duration::from_secs(3));
+        assert_eq!(
+            list,
+            vec![Visitor {
+                ip: "192.168.0.42".into(),
+                share_id: movies.id.to_string(),
+                share: "Movies".into(),
+                doing: Doing::File { name: "Thunderbolts.mkv".into() },
+                idle_secs: 3,
+            }]
+        );
+    }
 
     #[test]
     fn a_lockout_says_how_long_it_lasts() {

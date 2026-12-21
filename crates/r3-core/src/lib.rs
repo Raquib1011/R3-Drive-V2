@@ -1,6 +1,7 @@
 //! R3-Drive-V2 core: everything that is not UI.
 //! Kept separate so the desktop GUI and the future Android app share it.
 
+pub mod activity;
 pub mod auth;
 pub mod client;
 pub mod discovery;
