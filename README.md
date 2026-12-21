@@ -147,18 +147,19 @@ Besides the Rust crates (see `Cargo.lock`), the Android app includes:
 
 Ready-made builds are on the [Releases](https://github.com/Raquib1011/R3-Drive-V2/releases) page: `R3-Drive.zip` for Windows (extract and run `R3-Drive.exe`, no installation) and `R3-Drive.apk` for Android phones. Each release lists the SHA-256 checksums of its files.
 
-## Code signing policy
+### "Windows protected your PC"
 
-The Windows app is being set up for free code signing by [SignPath.io](https://about.signpath.io), with a certificate by the [SignPath Foundation](https://signpath.org). Until then, Windows may warn that the app is unrecognised; see the release notes. The Android app is signed with the project's own key.
+The Windows app isn't code-signed yet, so Windows may show this warning the first time you open it. Click *More info* → *Run anyway*. The warning means Windows doesn't know the publisher, not that it found something harmful.
 
-Every signed file is built automatically from this repository's source code. Only builds of this repository are signed, and each release is approved by hand.
+To check that you have the real file, download it only from the Releases page and compare its checksum with the one listed there:
 
-Team roles:
+```powershell
+Get-FileHash .\R3-Drive.zip -Algorithm SHA256
+```
 
-- Committers and reviewers: [Mohammad Raquib Al Hasan](https://github.com/Raquib1011)
-- Approvers: [Mohammad Raquib Al Hasan](https://github.com/Raquib1011)
+If they differ, don't run it. The Android app is signed with the project's own key, so a phone only accepts updates signed with that same key.
 
-### Privacy
+## Privacy
 
 This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
 
