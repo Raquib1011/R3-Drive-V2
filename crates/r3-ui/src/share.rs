@@ -220,22 +220,25 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
     // Who's here: read from this PC's own backend every few seconds while
     // sharing (a local command; nothing is asked of other devices).
     let visitors = RwSignal::new(Vec::<Visitor>::new());
-    set_interval(
-        move || {
-            if status.with_untracked(|s| s.running) {
-                spawn_local(async move {
-                    if let Ok(v) = call::<Vec<Visitor>>("whos_here", NoArgs {}).await {
-                        if visitors.with_untracked(|cur| *cur != v) {
-                            visitors.set(v);
-                        }
+    let refresh = move || {
+        if status.with_untracked(|s| s.running) {
+            spawn_local(async move {
+                if let Ok(v) = call::<Vec<Visitor>>("whos_here", NoArgs {}).await {
+                    if visitors.with_untracked(|cur| *cur != v) {
+                        visitors.set(v);
                     }
-                });
-            } else if !visitors.with_untracked(Vec::is_empty) {
-                visitors.set(Vec::new());
-            }
-        },
-        std::time::Duration::from_secs(3),
-    );
+                }
+            });
+        } else if !visitors.with_untracked(Vec::is_empty) {
+            visitors.set(Vec::new());
+        }
+    };
+    set_interval(refresh, std::time::Duration::from_secs(3));
+    // Straight away when sharing turns on (or off), not 3 seconds later.
+    Effect::new(move |_| {
+        status.with(|s| s.running);
+        refresh();
+    });
 
     // The switch's knob squashes as it moves, but only once the user has
     // used it (not when the page first draws).
