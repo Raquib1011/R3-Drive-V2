@@ -143,6 +143,27 @@ Besides the Rust crates (see `Cargo.lock`), the Android app includes:
 - [ZXing](https://github.com/zxing/zxing) core (QR code reader), Apache-2.0.
 - [media3-ffmpeg-decoder](https://github.com/putdotio/media3-ffmpeg-decoder) by put.io: Media3's FFmpeg audio module (Apache-2.0) built with [FFmpeg](https://ffmpeg.org), which is licensed under the LGPL 2.1 or later; this build has no GPL or non-free parts. The FFmpeg source it was built from is published next to it on Maven Central as `io.put:media3-ffmpeg-decoder:<version>`, file `media3-ffmpeg-decoder-<version>-ffmpeg-source.tar.xz`; the version used is in `crates/r3-desktop/gen/android/app/build.gradle.kts`. FFmpeg's licence text and build details are inside the APK under `META-INF/media3-ffmpeg-decoder/`.
 
+## Downloads
+
+Ready-made builds are on the [Releases](https://github.com/Raquib1011/R3-Drive-V2/releases) page: `R3-Drive.zip` for Windows (extract and run `R3-Drive.exe`, no installation) and `R3-Drive.apk` for Android phones. Each release lists the SHA-256 checksums of its files.
+
+## Code signing policy
+
+The Windows app is being set up for free code signing by [SignPath.io](https://about.signpath.io), with a certificate by the [SignPath Foundation](https://signpath.org). Until then, Windows may warn that the app is unrecognised; see the release notes. The Android app is signed with the project's own key.
+
+Every signed file is built automatically from this repository's source code. Only builds of this repository are signed, and each release is approved by hand.
+
+Team roles:
+
+- Committers and reviewers: [Mohammad Raquib Al Hasan](https://github.com/Raquib1011)
+- Approvers: [Mohammad Raquib Al Hasan](https://github.com/Raquib1011)
+
+### Privacy
+
+This program will not transfer any information to other networked systems unless specifically requested by the user or the person installing or operating it.
+
+R3-Drive only talks to devices on your own local network, and only when you use it: when you turn sharing on, look for nearby PCs, or connect to one. It has no accounts, telemetry, ads or update checks, and never contacts the internet.
+
 ## Fonts
 
 The interface bundles [Rubik](https://github.com/googlefonts/rubik) and [DM Mono](https://github.com/googlefonts/dm-mono), both under the SIL Open Font License 1.1. Their licence texts are next to the font files in `crates/r3-ui/fonts/`.

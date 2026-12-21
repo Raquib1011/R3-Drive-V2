@@ -38,10 +38,13 @@ copy /y "scripts\Allow-LAN-Access.cmd" "dist\R3-Drive\" >> "%LOG%"
 copy /y "scripts\Remove-LAN-Access.cmd" "dist\R3-Drive\" >> "%LOG%"
 copy /y "scripts\firewall.ps1" "dist\R3-Drive\" >> "%LOG%"
 copy /y "scripts\README-friends.txt" "dist\R3-Drive\README.txt" >> "%LOG%"
+rem The licences must travel with every copy of the app.
+copy /y "LICENSE-MIT" "dist\R3-Drive\" >> "%LOG%"
+copy /y "LICENSE-APACHE" "dist\R3-Drive\" >> "%LOG%"
 echo === COPIED >> "%LOG%"
 rem Ready-to-send zip with only the app files: never r3-data (your private key)
 rem or r3-downloads, even if you have run the app from dist\R3-Drive.
-powershell -NoProfile -Command "$f = 'R3-Drive.exe','WebView2Loader.dll','r3.exe','README.txt','Allow-LAN-Access.cmd','Remove-LAN-Access.cmd','firewall.ps1' | ForEach-Object { Join-Path 'dist\R3-Drive' $_ }; Compress-Archive -Path $f -DestinationPath 'dist\R3-Drive.zip' -Force" >> "%LOG%" 2>&1
+powershell -NoProfile -Command "$f = 'R3-Drive.exe','WebView2Loader.dll','r3.exe','README.txt','Allow-LAN-Access.cmd','Remove-LAN-Access.cmd','firewall.ps1','LICENSE-MIT','LICENSE-APACHE' | ForEach-Object { Join-Path 'dist\R3-Drive' $_ }; Compress-Archive -Path $f -DestinationPath 'dist\R3-Drive.zip' -Force" >> "%LOG%" 2>&1
 echo === ZIPPED dist\R3-Drive.zip >> "%LOG%"
 explorer "dist"
 exit /b 0
