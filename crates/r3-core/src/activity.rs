@@ -35,6 +35,8 @@ pub enum Doing {
     Browsing { path: String },
     /// Read a file (playing or saving it): its name.
     File { name: String },
+    /// Sent a file to this PC: its name.
+    Sending { name: String },
 }
 
 impl Doing {
@@ -45,6 +47,10 @@ impl Doing {
     pub fn file(path: &str) -> Self {
         let name = path.trim_end_matches('/').rsplit('/').next().unwrap_or_default();
         Self::File { name: tidy(name) }
+    }
+
+    pub fn sending(name: &str) -> Self {
+        Self::Sending { name: tidy(name) }
     }
 }
 

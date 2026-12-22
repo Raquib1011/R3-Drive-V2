@@ -1,12 +1,20 @@
 package com.raquib.r3drive
 
+import android.Manifest
 import android.app.Activity
 import android.content.ActivityNotFoundException
+import android.content.Context
 import android.content.Intent
+import android.content.pm.PackageManager
 import android.net.Uri
 import android.os.Build
+import android.os.Bundle
+import android.os.ParcelFileDescriptor
+import android.provider.OpenableColumns
 import android.provider.Settings
 import androidx.activity.result.ActivityResult
+import androidx.core.app.ActivityCompat
+import androidx.core.content.ContextCompat
 import app.tauri.PermissionState
 import app.tauri.annotation.ActivityCallback
 import app.tauri.annotation.Command
@@ -17,6 +25,10 @@ import app.tauri.annotation.TauriPlugin
 import app.tauri.plugin.Invoke
 import app.tauri.plugin.JSObject
 import app.tauri.plugin.Plugin
+import java.io.File
+import java.io.IOException
+import org.json.JSONArray
+import org.json.JSONObject
 
 // Android 17 (API 37) blocks apps from the local network (the Wi-Fi the PCs
 // are on) until the person allows "Nearby devices". Older versions don't have
@@ -33,9 +45,20 @@ class OpenMediaArgs {
 }
 
 @InvokeArg
-class PlayMediaArgs {
-  var url: String = ""
-  var title: String = ""
+class TransfersArgs {
+  var active: Int = 0
+  var name: String = ""
+  var done: Long = 0
+  var total: Long = 0
+}
+
+/** Files are in the app's own private folder (src/view.rs). */
+@InvokeArg
+class DrawArgs {
+  var path: String = ""
+  var out: String = ""
+  var index: Int = 0
+  var width: Int = 0
 }
 
 /**
@@ -104,18 +127,134 @@ class R3Plugin(private val activity: Activity) : Plugin(activity) {
     invoke.resolve(out)
   }
 
-  /** Plays a stream link in the app's own player (PlayerActivity). */
+  /** Plays a list of stream links in the app's own player (PlayerActivity). */
   @Command
   fun playMedia(invoke: Invoke) {
-    val args = invoke.parseArgs(PlayMediaArgs::class.java)
-    if (!PlayerActivity.isStreamLink(Uri.parse(args.url))) {
-      return invoke.reject("Not a stream link.")
-    }
+    val args = invoke.getArgs()
+    val items = args.optJSONArray("items")?.toString() ?: "[]"
+    if (Playback.items(items).isEmpty()) return invoke.reject("Not a stream link.")
     val intent = Intent(activity, PlayerActivity::class.java)
-      .putExtra(PlayerActivity.EXTRA_URL, args.url)
-      .putExtra(PlayerActivity.EXTRA_TITLE, args.title.take(200))
+      .putExtra(PlayerActivity.EXTRA_ITEMS, items)
+      .putExtra(PlayerActivity.EXTRA_INDEX, args.optInt("index", 0))
+      .putExtra(PlayerActivity.EXTRA_MUSIC, args.optBoolean("music", false))
     activity.startActivity(intent)
     invoke.resolve()
+  }
+
+  // ---------- looking at files ----------
+
+  private val pdfs = Drawer(activity.applicationContext, DrawService::class.java)
+  private val photos = Drawer(activity.applicationContext, PhotoService::class.java)
+
+  private fun draw(invoke: Invoke, by: Drawer, what: Int, answer: (Bundle) -> JSObject) {
+    val args = invoke.parseArgs(DrawArgs::class.java)
+    val data = Bundle()
+    try {
+      val source = File(args.path)
+      data.putParcelable(DrawService.IN, ParcelFileDescriptor.open(source, ParcelFileDescriptor.MODE_READ_ONLY))
+      data.putString(DrawService.ID, source.name)
+      if (args.out.isNotEmpty()) {
+        val mode = ParcelFileDescriptor.MODE_WRITE_ONLY or ParcelFileDescriptor.MODE_CREATE
+        data.putParcelable(DrawService.OUT, ParcelFileDescriptor.open(File(args.out), mode))
+      }
+    } catch (e: IOException) {
+      return invoke.reject(e.message ?: "That file is gone.")
+    }
+    data.putInt(DrawService.PAGE, args.index)
+    data.putInt(DrawService.WIDTH, args.width)
+    activity.runOnUiThread {
+      by.ask(what, data) { if (it == null) invoke.reject("It can't be shown.") else invoke.resolve(answer(it)) }
+    }
+  }
+
+  /** Turns a photo the window can't show into a JPEG. */
+  @Command
+  fun photo(invoke: Invoke) = draw(invoke, photos, DrawService.PHOTO) { JSObject() }
+
+  /** Opens a PDF: resolves with the sizes of its pages. */
+  @Command
+  fun pdfOpen(invoke: Invoke) = draw(invoke, pdfs, DrawService.PDF_OPEN) { b ->
+    val sizes = JSONArray()
+    b.getFloatArray(DrawService.SIZES)?.forEach { sizes.put(it.toDouble()) }
+    JSObject().apply { put("sizes", sizes) }
+  }
+
+  /** Draws one page as a JPEG. */
+  @Command
+  fun pdfPage(invoke: Invoke) = draw(invoke, pdfs, DrawService.PDF_PAGE) { JSObject() }
+
+  // ---------- saving and sending ----------
+
+  /** How far saving and sending is; keeps the app going while there is any. */
+  @Command
+  fun showTransfers(invoke: Invoke) {
+    val a = invoke.parseArgs(TransfersArgs::class.java)
+    activity.runOnUiThread {
+      if (a.active > 0) askForNotifications()
+      TransferService.show(activity.applicationContext, TransferService.Progress(a.active, a.name, a.done, a.total))
+      invoke.resolve()
+    }
+  }
+
+  /** Once, the first time something is saved: may the app show its progress? */
+  private fun askForNotifications() {
+    if (Build.VERSION.SDK_INT < 33) return
+    val name = Manifest.permission.POST_NOTIFICATIONS
+    if (ContextCompat.checkSelfPermission(activity, name) == PackageManager.PERMISSION_GRANTED) return
+    val kept = activity.getSharedPreferences("r3", Context.MODE_PRIVATE)
+    if (kept.getBoolean("asked_notifications", false)) return
+    kept.edit().putBoolean("asked_notifications", true).apply()
+    ActivityCompat.requestPermissions(activity, arrayOf(name), 77)
+  }
+
+  /**
+   * Android's own file picker, to choose files to send. The app can only
+   * read what is picked there. Rust takes over the opened files.
+   */
+  @Command
+  fun pickFiles(invoke: Invoke) {
+    val intent = Intent(Intent.ACTION_OPEN_DOCUMENT)
+      .addCategory(Intent.CATEGORY_OPENABLE)
+      .setType("*/*")
+      .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true)
+    try {
+      startActivityForResult(invoke, intent, "filesPicked")
+    } catch (_: ActivityNotFoundException) {
+      invoke.reject("This phone has no file picker.")
+    }
+  }
+
+  @ActivityCallback
+  fun filesPicked(invoke: Invoke, result: ActivityResult) {
+    val data = result.data
+    val many = data?.clipData
+    val picked = when {
+      result.resultCode != Activity.RESULT_OK || data == null -> emptyList()
+      many != null -> (0 until minOf(many.itemCount, 200)).mapNotNull { many.getItemAt(it).uri }
+      else -> listOfNotNull(data.data)
+    }
+    // Opening one that is in the cloud can take a while.
+    Thread {
+      val files = JSONArray()
+      for (uri in picked) {
+        // Only files other apps offer, never a path (which could be this app's own).
+        if (uri.scheme != "content" || uri.authority?.startsWith(activity.packageName) == true) continue
+        try {
+          val fd = activity.contentResolver.openFileDescriptor(uri, "r")?.detachFd() ?: continue
+          files.put(JSONObject().put("fd", fd).put("name", nameOf(uri)))
+        } catch (_: Exception) {
+          continue
+        }
+      }
+      invoke.resolve(JSObject().apply { put("files", files) })
+    }.start()
+  }
+
+  private fun nameOf(uri: Uri): String {
+    val columns = arrayOf(OpenableColumns.DISPLAY_NAME)
+    return activity.contentResolver.query(uri, columns, null, null, null)?.use {
+      if (it.moveToFirst()) it.getString(0) else null
+    } ?: "File"
   }
 
   /**
@@ -127,7 +266,7 @@ class R3Plugin(private val activity: Activity) : Plugin(activity) {
   fun openMedia(invoke: Invoke) {
     val args = invoke.parseArgs(OpenMediaArgs::class.java)
     val uri = Uri.parse(args.url)
-    if (!PlayerActivity.isStreamLink(uri)) {
+    if (!Playback.isStreamLink(uri)) {
       return invoke.reject("Not a stream link.")
     }
     val mime = if (Regex("^(video|audio)/[a-z0-9.+*-]+$").matches(args.mime)) args.mime else "video/*"

@@ -11,6 +11,15 @@
     <uses-permission android:name="android.permission.CAMERA" />
     <uses-feature android:name="android.hardware.camera.any" android:required="false" />
 
+    <!-- Music, and files being saved or sent, go on with the screen off. The
+         notification that shows it is asked for the first time a file is
+         saved; without it everything still works. -->
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_MEDIA_PLAYBACK" />
+    <uses-permission android:name="android.permission.FOREGROUND_SERVICE_DATA_SYNC" />
+    <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
+    <uses-permission android:name="android.permission.WAKE_LOCK" />
+
     <!-- AndroidTV support -->
     <uses-feature android:name="android.software.leanback" android:required="false" />
 
@@ -58,6 +67,33 @@
         <service
             android:name=".StreamService"
             android:exported="false" />
+        <!-- Music with the screen off, in the player's process. -->
+        <service
+            android:name=".PlaybackService"
+            android:exported="false"
+            android:process=":player"
+            android:foregroundServiceType="mediaPlayback">
+            <intent-filter>
+                <action android:name="androidx.media3.session.MediaSessionService" />
+            </intent-filter>
+        </service>
+        <!-- Saving and sending with the screen off. -->
+        <service
+            android:name=".TransferService"
+            android:exported="false"
+            android:foregroundServiceType="dataSync" />
+        <!-- Draws PDF pages: isolated, so it has no network, no files and
+             none of the app's permissions. -->
+        <service
+            android:name=".DrawService"
+            android:exported="false"
+            android:isolatedProcess="true"
+            android:process=":draw" />
+        <!-- Turns HEIC photos into JPEG, apart from the main process. -->
+        <service
+            android:name=".PhotoService"
+            android:exported="false"
+            android:process=":photos" />
 
         <provider
           android:name="androidx.core.content.FileProvider"

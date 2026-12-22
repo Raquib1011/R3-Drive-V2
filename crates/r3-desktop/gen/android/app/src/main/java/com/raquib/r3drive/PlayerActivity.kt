@@ -7,7 +7,6 @@ import android.content.ServiceConnection
 import android.content.pm.ActivityInfo
 import android.graphics.Color
 import android.graphics.drawable.GradientDrawable
-import android.net.Uri
 import android.os.Bundle
 import android.os.IBinder
 import android.text.TextUtils
@@ -22,34 +21,34 @@ import android.widget.TextView
 import android.widget.Toast
 import androidx.activity.ComponentActivity
 import androidx.annotation.OptIn
+import androidx.core.content.ContextCompat
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowCompat
 import androidx.core.view.WindowInsetsCompat
 import androidx.core.view.WindowInsetsControllerCompat
-import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
 import androidx.media3.common.ErrorMessageProvider
 import androidx.media3.common.MediaItem
-import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.TrackSelectionParameters
 import androidx.media3.common.VideoSize
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.datasource.DefaultHttpDataSource
-import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
-import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
-import androidx.media3.extractor.DefaultExtractorsFactory
+import androidx.media3.session.MediaController
+import androidx.media3.session.SessionToken
 import androidx.media3.ui.PlayerView
+import com.google.common.util.concurrent.ListenableFuture
 
 /**
  * R3-Drive's own player, so MKV films with Dolby or DTS sound play without
  * another app. Media3 ExoPlayer reads the file (MP4, MKV, WebM, AVI, TS,
  * MP3, FLAC, ...); the phone's hardware decodes the picture; sound formats
  * the phone can't decode (AC-3, E-AC-3, DTS, TrueHD, ...) go to an FFmpeg
- * audio decoder bundled with the app.
+ * audio decoder bundled with the app. Films play in this screen and stop
+ * with it; music plays in PlaybackService, and this screen only shows its
+ * controls, so it goes on when the screen is closed or off.
  *
  * It only ever plays links from the app's own streaming proxy on this phone
  * (http://127.0.0.1:<port>/v/<random token>/<name>). Not exported, and it
@@ -60,25 +59,24 @@ import androidx.media3.ui.PlayerView
 class PlayerActivity : ComponentActivity() {
 
   companion object {
-    const val EXTRA_URL = "url"
-    const val EXTRA_TITLE = "title"
+    /** The list, as Playback.items reads it. Without it: show the music playing now. */
+    const val EXTRA_ITEMS = "items"
+    const val EXTRA_INDEX = "index"
+    const val EXTRA_MUSIC = "music"
+    private const val STATE_INDEX = "index"
     private const val STATE_POSITION = "position"
     private const val STATE_PLAYING = "playing"
-
-    /** A link to this app's streaming proxy, the only thing the player opens. */
-    fun isStreamLink(uri: Uri): Boolean =
-      uri.scheme == "http" &&
-        uri.host == "127.0.0.1" &&
-        uri.port in 1..65535 &&
-        uri.userInfo == null &&
-        (uri.encodedPath ?: "").startsWith("/v/")
   }
 
-  private lateinit var uri: Uri
-  private var title = ""
+  private var items: List<MediaItem> = emptyList()
+  private var music = false
   private lateinit var view: PlayerView
   private lateinit var topBar: LinearLayout
+  private lateinit var name: TextView
   private var player: ExoPlayer? = null
+  private var tracker: Tracker? = null
+  private var controller: ListenableFuture<MediaController>? = null
+  private var index = 0
   private var position = 0L
   private var playWhenReady = true
   private var trackChoices: TrackSelectionParameters? = null
@@ -91,16 +89,25 @@ class PlayerActivity : ComponentActivity() {
 
   override fun onCreate(savedInstanceState: Bundle?) {
     super.onCreate(savedInstanceState)
-    val link = Uri.parse(intent.getStringExtra(EXTRA_URL) ?: "")
-    if (!isStreamLink(link)) {
+    music = intent.getBooleanExtra(EXTRA_MUSIC, false)
+    items = try {
+      Playback.items(intent.getStringExtra(EXTRA_ITEMS) ?: "[]")
+    } catch (_: org.json.JSONException) {
+      emptyList()
+    }
+    if (items.isEmpty() && !music) {
       finish()
       return
     }
-    uri = link
-    title = (intent.getStringExtra(EXTRA_TITLE) ?: "").take(200)
-    savedInstanceState?.let {
-      position = it.getLong(STATE_POSITION, 0L)
-      playWhenReady = it.getBoolean(STATE_PLAYING, true)
+    index = intent.getIntExtra(EXTRA_INDEX, 0).coerceIn(0, maxOf(items.size - 1, 0))
+    position = Playback.startOf(items.getOrNull(index))
+    if (savedInstanceState != null) {
+      index = savedInstanceState.getInt(STATE_INDEX, index)
+      position = savedInstanceState.getLong(STATE_POSITION, position)
+      playWhenReady = savedInstanceState.getBoolean(STATE_PLAYING, true)
+      if (music) items = emptyList() // already playing
+    } else if (position > 0) {
+      sayContinuing(position)
     }
     setContentView(buildLayout())
     goFullScreen()
@@ -108,7 +115,8 @@ class PlayerActivity : ComponentActivity() {
 
   override fun onStart() {
     super.onStart()
-    if (!::uri.isInitialized) return
+    if (!::view.isInitialized) return
+    if (music) return showMusic()
     // Keep the main process (the streaming proxy) alive while this plays.
     bound = bindService(
       Intent(this, StreamService::class.java),
@@ -121,6 +129,8 @@ class PlayerActivity : ComponentActivity() {
   override fun onStop() {
     super.onStop()
     stopPlayer()
+    controller?.let { MediaController.releaseFuture(it) }
+    controller = null
     if (bound) {
       unbindService(keepAlive)
       bound = false
@@ -130,9 +140,11 @@ class PlayerActivity : ComponentActivity() {
   override fun onSaveInstanceState(outState: Bundle) {
     super.onSaveInstanceState(outState)
     player?.let {
+      index = it.currentMediaItemIndex
       position = it.currentPosition
       playWhenReady = it.playWhenReady
     }
+    outState.putInt(STATE_INDEX, index)
     outState.putLong(STATE_POSITION, position)
     outState.putBoolean(STATE_PLAYING, playWhenReady)
   }
@@ -147,8 +159,8 @@ class PlayerActivity : ComponentActivity() {
     view = PlayerView(this).apply {
       setShowBuffering(PlayerView.SHOW_BUFFERING_ALWAYS)
       setShowSubtitleButton(true)
-      setShowNextButton(false)
-      setShowPreviousButton(false)
+      setShowNextButton(music || items.size > 1)
+      setShowPreviousButton(music || items.size > 1)
       setShowFastForwardButton(true)
       setShowRewindButton(true)
       setErrorMessageProvider(ErrorMessageProvider<PlaybackException> { e ->
@@ -173,8 +185,7 @@ class PlayerActivity : ComponentActivity() {
       setPadding(dp(12), dp(12), dp(12), dp(12))
       setOnClickListener { finish() }
     }
-    val name = TextView(this).apply {
-      text = title
+    name = TextView(this).apply {
       setTextColor(Color.WHITE)
       textSize = 16f
       maxLines = 1
@@ -206,46 +217,63 @@ class PlayerActivity : ComponentActivity() {
 
   private fun startPlayer() {
     if (player != null) return
-    // Use the phone's own decoders first, FFmpeg for sound formats it lacks.
-    val renderers = DefaultRenderersFactory(this)
-      .setExtensionRendererMode(DefaultRenderersFactory.EXTENSION_RENDERER_MODE_ON)
-      .setEnableDecoderFallback(true)
-    // Plain HTTP to 127.0.0.1 only; never follow a redirect to another scheme.
-    val http = DefaultHttpDataSource.Factory()
-      .setUserAgent("R3-Drive")
-      .setAllowCrossProtocolRedirects(false)
-      .setConnectTimeoutMs(15_000)
-      .setReadTimeoutMs(30_000)
-    // Lets MP3 and similar files without a seek table be seeked too.
-    val extractors = DefaultExtractorsFactory().setConstantBitrateSeekingEnabled(true)
-    val audio = AudioAttributes.Builder()
-      .setUsage(C.USAGE_MEDIA)
-      .setContentType(C.AUDIO_CONTENT_TYPE_MOVIE)
-      .build()
-    val p = ExoPlayer.Builder(this, renderers)
-      .setMediaSourceFactory(DefaultMediaSourceFactory(http, extractors))
-      .setAudioAttributes(audio, /* handleAudioFocus= */ true)
-      .setHandleAudioBecomingNoisy(true) // headphones unplugged: pause
-      .setSeekBackIncrementMs(10_000)
-      .setSeekForwardIncrementMs(10_000)
-      .build()
+    val p = Playback.player(this, music = false)
     trackChoices?.let { p.trackSelectionParameters = it }
     p.addListener(listener)
-    val item = MediaItem.Builder()
-      .setUri(uri)
-      .setMediaMetadata(MediaMetadata.Builder().setTitle(title).build())
-      .build()
-    p.setMediaItem(item, position)
+    tracker = Tracker(p, ::sayContinuing)
+    p.setMediaItems(items, index, position)
     p.playWhenReady = playWhenReady
     p.prepare()
     view.player = p
     player = p
   }
 
+  /** Connects this screen to the music, and starts what was chosen. */
+  private fun showMusic() {
+    val coming = MediaController.Builder(this, SessionToken(this, ComponentName(this, PlaybackService::class.java)))
+      .buildAsync()
+    controller = coming
+    coming.addListener({
+      if (coming.isCancelled || controller !== coming) return@addListener
+      val c = try {
+        coming.get()
+      } catch (_: Exception) {
+        return@addListener finish()
+      }
+      if (items.isNotEmpty()) {
+        c.setMediaItems(items, index, position)
+        c.prepare()
+        c.play()
+        items = emptyList()
+      } else if (c.mediaItemCount == 0) {
+        return@addListener finish() // stopped meanwhile
+      }
+      c.addListener(listener)
+      showTitle(c.currentMediaItem)
+      view.player = c
+      view.controllerShowTimeoutMs = 0
+      view.controllerHideOnTouch = false
+      view.showController()
+    }, ContextCompat.getMainExecutor(this))
+  }
+
+  private fun showTitle(item: MediaItem?) {
+    name.text = item?.mediaMetadata?.title ?: ""
+  }
+
+  private fun sayContinuing(from: Long) {
+    val s = from / 1000
+    val at = if (s < 3600) "%d:%02d".format(s / 60, s % 60) else "%d:%02d:%02d".format(s / 3600, s % 3600 / 60, s % 60)
+    Toast.makeText(this, "Continuing at $at", Toast.LENGTH_SHORT).show()
+  }
+
   private fun stopPlayer() {
     val p = player ?: return
+    index = p.currentMediaItemIndex
     position = p.currentPosition
     playWhenReady = p.playWhenReady
+    tracker?.release()
+    tracker = null
     trackChoices = p.trackSelectionParameters
     p.removeListener(listener)
     view.player = null
@@ -255,8 +283,13 @@ class PlayerActivity : ComponentActivity() {
   }
 
   private val listener = object : Player.Listener {
+    override fun onMediaItemTransition(item: MediaItem?, reason: Int) {
+      showTitle(item)
+      warnedNoSound = false
+    }
+
     override fun onIsPlayingChanged(isPlaying: Boolean) {
-      if (isPlaying) {
+      if (isPlaying && !music) {
         window.addFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
       } else {
         window.clearFlags(WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON)
@@ -297,7 +330,7 @@ class PlayerActivity : ComponentActivity() {
     in 3000..3999 ->
       "This file isn't a format R3-Drive can read, or it's damaged. Try \"Open in another app\"."
     in 4000..4999 ->
-      "This phone can't decode this video. Try \"Open in another app\", or Download it."
+      "This phone can't decode this video. Try \"Open in another app\", or save it."
     else ->
       "Couldn't play this file (${e.errorCodeName})."
   }

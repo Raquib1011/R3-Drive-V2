@@ -106,6 +106,7 @@ dependencies {
     val media3 = "1.11.1"
     implementation("androidx.media3:media3-exoplayer:$media3")
     implementation("androidx.media3:media3-ui:$media3")
+    implementation("androidx.media3:media3-session:$media3")
     implementation("io.put:media3-ffmpeg-decoder:$media3+2")
     // R3-Drive: the QR scanner (ScanActivity). CameraX shows the camera,
     // ZXing reads the code, all on the phone (both Apache-2.0).

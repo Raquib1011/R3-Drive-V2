@@ -108,6 +108,8 @@ pub struct ShareInput {
     pub name: String,
     pub folder: String,
     pub password: String,
+    /// Friends can send files to this PC.
+    pub inbox: bool,
 }
 
 #[derive(Serialize)]
@@ -138,6 +140,8 @@ pub struct LoginArgs {
     pub addr: String,
     pub share_id: String,
     pub password: String,
+    /// The folder's name, for saving all of it.
+    pub name: String,
 }
 
 #[derive(Serialize)]
@@ -155,10 +159,64 @@ pub struct ConnArgs {
 
 #[derive(Serialize)]
 #[serde(rename_all = "camelCase")]
-pub struct DownloadArgs {
+pub struct SaveArgs {
+    pub conn_id: u64,
+    pub items: Vec<SaveItem>,
+    pub folder: Option<String>,
+}
+
+#[derive(Serialize, Clone)]
+#[serde(rename_all = "camelCase")]
+pub struct SaveItem {
+    pub path: String,
+    pub is_dir: bool,
+}
+
+/// Number of a transfer.
+#[derive(Serialize)]
+pub struct IdArgs {
+    pub id: u64,
+}
+
+/// How far playing a file got, in seconds.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct WatchedArgs {
     pub conn_id: u64,
     pub path: String,
-    pub folder: Option<String>,
+    pub pos: f64,
+    pub dur: f64,
+}
+
+/// Something to play, with its subtitle files.
+#[derive(Serialize, Clone, PartialEq)]
+pub struct PlayItem {
+    pub path: String,
+    pub subs: Vec<SubFile>,
+    /// Go on to the one after it by itself.
+    pub then_next: bool,
+}
+
+#[derive(Serialize, Clone, PartialEq)]
+pub struct SubFile {
+    pub path: String,
+    pub label: String,
+    pub lang: String,
+}
+
+/// The phone's own player.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct NativePlayArgs {
+    pub conn_id: u64,
+    pub items: Vec<PlayItem>,
+    pub index: usize,
+    pub music: bool,
+}
+
+#[derive(Serialize)]
+pub struct SettingsArgs {
+    pub settings: Settings,
 }
 
 #[derive(Serialize)]
@@ -177,6 +235,50 @@ pub struct QrArgs {
 }
 
 // ---------- results ----------
+
+/// Choices kept between runs.
+#[derive(Serialize, Deserialize, Clone, PartialEq)]
+pub struct Settings {
+    pub keep_awake: bool,
+}
+
+/// A file a friend has sent to this PC.
+#[derive(Deserialize, Clone, PartialEq)]
+pub struct Received {
+    pub name: String,
+    pub size: u64,
+    pub from: String,
+    pub at: u64,
+}
+
+/// How far a film was watched, in seconds.
+#[derive(Deserialize, Clone, PartialEq)]
+pub struct Watched {
+    pub path: String,
+    pub pos: f64,
+    pub dur: f64,
+}
+
+impl Watched {
+    pub fn finished(&self) -> bool {
+        self.pos >= self.dur
+    }
+}
+
+#[derive(Deserialize, Clone)]
+pub struct TextFile {
+    pub text: String,
+    /// There is more of it than this.
+    pub cut: bool,
+}
+
+#[derive(Deserialize, Clone)]
+pub struct PdfInfo {
+    /// Add `/page/width` for a picture of a page.
+    pub url: String,
+    /// Width and height of each page.
+    pub pages: Vec<(f32, f32)>,
+}
 
 #[derive(Deserialize, Clone, Default)]
 pub struct AppInfo {
@@ -206,6 +308,7 @@ pub struct SavedShare {
     pub id: String,
     pub name: String,
     pub folder: String,
+    pub inbox: bool,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -228,6 +331,9 @@ pub struct Probe {
 pub struct ShareInfo {
     pub id: String,
     pub name: String,
+    /// Files can be sent to this PC while the folder is open.
+    #[serde(default)]
+    pub inbox: bool,
 }
 
 #[derive(Deserialize, Clone, PartialEq)]
@@ -238,21 +344,13 @@ pub struct Entry {
     pub modified: Option<u64>,
 }
 
-#[derive(Deserialize, Clone)]
-pub struct Progress {
-    pub id: String,
-    pub done: u64,
-    pub total: Option<u64>,
-    pub finished: bool,
-    pub error: Option<String>,
-}
-
 /// What a device using this PC's shares did last (`whos_here`).
 #[derive(Deserialize, Clone, PartialEq, Debug)]
 #[serde(tag = "kind", rename_all = "snake_case")]
 pub enum Doing {
     Browsing { path: String },
     File { name: String },
+    Sending { name: String },
 }
 
 /// A device using one of this PC's shares right now. Read from this PC's own

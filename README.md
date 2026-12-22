@@ -43,7 +43,13 @@ This puts rustup, cargo, MinGW, build output (`<tools folder>\target`) and all b
 Double-click `scripts\build-desktop.cmd`. It builds the Rust UI with `trunk build --release` (in `crates\r3-ui`), then the app, and starts it. The window has a clean dark theme and its own title bar, and looks the same on every Windows version. No JavaScript is written by hand: the UI is Rust, and the only JS is the small loader Trunk generates and Tauri's own bridge.
 
 - **Share tab:** add folders, give each a name and password, press *Start sharing*. It shows this PC's address, the certificate fingerprint and a QR code (address + fingerprint only).
-- **Connect tab:** nearby servers appear automatically (or type an address). The first time, compare the fingerprint with the sharing PC's screen, then trust it. Pick a share, enter its password, browse, download (resumable) or press *Play* to stream video/audio in the app.
+  - *Friends can send files to this PC* (off unless you tick it, per folder) lets people in that folder send you files. They land in `r3-downloads\Received`, outside the shared folder, so nothing you share can be changed or replaced.
+  - *Keep this PC awake while sharing* stops it from going to sleep; the screen may still turn off.
+- **Connect tab:** nearby servers appear automatically (or type an address). The first time, compare the fingerprint with the sharing PC's screen, then trust it. Pick a share, enter its password, then:
+  - **Look at files:** photos (JPEG, PNG, WebP, GIF, BMP, AVIF, and HEIC if Windows has its HEIF add-on), text files and PDFs open in the app.
+  - **Watch and listen:** films and music play in the app, go on where you left off (*Continue watching*), and carry on with the next episode or song. Subtitle files next to a film (`Film.srt`, `Film.en.srt`, also VTT and ASS) are picked up. *Open in VLC* is there for formats Windows can't play, if VLC is installed.
+  - **Save:** single files, several at once (*Select*) or whole folders. Downloads can be stopped and continued, and wait by themselves when the Wi-Fi drops.
+  - **Send files** to the other PC, if its owner allows it for that folder.
 
 Streaming goes through a small proxy on `127.0.0.1` with a random secret in the URL, so the in-app player (or VLC via *Copy stream link*) can seek while the real connection stays pinned and authenticated. WebView2's profile is kept in `r3-data\webview\`, not AppData.
 
@@ -73,10 +79,11 @@ With USB debugging on, `adb install -r dist\R3-Drive.apk` does the same from the
 2. Connect the phone to the same Wi-Fi (not a guest network) and open R3-Drive. On Android 17 and newer it first asks to allow *Nearby devices*: tap *Allow*. Without it Android blocks the app from the Wi-Fi and every PC times out. If it was refused, the app offers *Open settings* (Permissions → Nearby devices).
 3. Tap *Scan QR code* (Android asks for the camera the first time) and point the camera at the QR code on the PC's *Share* tab. The code is read on the phone; pictures never leave it. That's all the checking needed: the code carries the PC's addresses and certificate fingerprint (never a password), and the app connects only if the PC shows exactly that certificate. Or tap the PC under *PCs nearby*; the first time, the app asks you to scan its code or compare the fingerprint grid by eye. *Type the PC's address instead* works too.
 4. The PC's shared folders are listed (one QR code per PC, whatever it shares). Tap a folder, enter its password (told in person) and tap *Open*.
-5. Tap a file: *Play* streams it in the app's own player, *Open in another app* hands it to VLC or another player, *Download* saves it. Android's back button goes back a step.
-6. Downloads go to *Internal storage › Download › R3-Drive* (the phone's own storage, no memory card needed; on Android 10 and older, the app's own folder). The downloads button at the top right shows progress.
+5. Tap a file: *View* shows photos (HEIC too), PDFs and text, *Play* streams films and music, *Save* keeps a copy on the phone, and the arrow button hands a film to VLC or another player. Hold a file or folder to choose several, or to save a whole folder. Search and sort are at the top. Android's back button goes back a step.
+6. Downloads go to *Internal storage › Download › R3-Drive* (the phone's own storage, no memory card needed; on Android 10 and older, the app's own folder). The downloads button at the top right shows progress. Saving goes on with the screen off; Android asks once whether the app may show a notification for it.
+7. *Send files to this PC* appears in folders whose owner allows it. You pick the files in Android's own file picker; the app can read nothing else on the phone.
 
-**The player:** built on Google's Media3 ExoPlayer. It reads MP4, MKV, WebM, AVI, MOV, TS and the usual audio files; the phone's hardware decodes the picture (H.264, H.265/HEVC, VP9, and AV1 where the phone has it). Sound the phone can't decode itself, such as Dolby (AC-3, E-AC-3), DTS and TrueHD in films, goes to an FFmpeg audio decoder bundled with the app, so MKV films play with sound. Seek with the bar or the 10-second buttons; the gear button picks the audio track and speed, the CC button subtitles (SRT, ASS/SSA, PGS in MKV). Wide videos turn the screen sideways. If a file still won't play, *Open in another app* is there for it.
+**The player:** built on Google's Media3 ExoPlayer. It reads MP4, MKV, WebM, AVI, MOV, TS and the usual audio files; the phone's hardware decodes the picture (H.264, H.265/HEVC, VP9, and AV1 where the phone has it). Sound the phone can't decode itself, such as Dolby (AC-3, E-AC-3), DTS and TrueHD in films, goes to an FFmpeg audio decoder bundled with the app, so MKV films play with sound. Seek with the bar or the 10-second buttons; the gear button picks the audio track and speed, the CC button subtitles (inside the file, or an SRT, VTT or ASS file next to it). Films go on where you left off, and the next episode follows by itself. Music keeps playing with the screen off or another app in front, with Android's usual media controls. Wide videos turn the screen sideways. If a file still won't play, *Open in another app* is there for it.
 
 **Streaming:** the phone app streams through a small server inside itself that only listens on the phone (127.0.0.1). Each *Play* gets its own random link that opens that one file and stops working when you leave the folder. Each seek is a new request to the PC; only the newest few stay open, so jumping around a film many times never runs into the PC's limit of connections per device. The player runs in its own Android process, away from the one that holds your logins, and opens nothing but these links.
 
@@ -121,6 +128,8 @@ All endpoints are HTTPS only.
 | POST | `/api/shares/{id}/auth/logout` | token | End the session |
 | GET | `/api/shares/{id}/list?path=sub/dir` | token | List a folder inside a share |
 | GET | `/api/shares/{id}/file/{path}` | token | Stream/download a file (supports `Range`) |
+| GET | `/api/shares/{id}/thumb/{path}` | token | Small preview picture of a photo or film (Windows makes it) |
+| PUT | `/api/shares/{id}/inbox/{name}` | token | Send a file to the PC, only if its owner allows it for that folder |
 
 Send the token as `Authorization: Bearer <token>`, or `?token=<token>` for media players that can't set headers.
 
@@ -136,13 +145,15 @@ Send the token as `Authorization: Bearer <token>`, or `?token=<token>` for media
 - **Wrong passwords:** after 5 failed attempts (on all folders together) that device is locked out for 5 minutes; each later lockout lasts 10 minutes. Never permanent: an hour without failures clears the record. A correct password clears only the failures on that folder, so knowing one folder's password gives no extra guesses at another's.
 - **Turning sharing off** closes every connection at once, even in the middle of a file. *Apply changes* disconnects only the people in a folder that was removed, moved or given a new password.
 - **The app's own data is never shared.** `r3-data` (with the private key) is hidden and unreachable even if a folder or drive that contains it is shared.
+- **Sending files to a PC** is off until its owner turns it on for a folder. Files only ever go into `r3-downloads\Received`, under a cleaned-up name and never over an existing file. They are marked as coming from another computer, so Windows warns before running one, and the app never opens them by itself. Only a few can arrive at once, and at least 1 GB of the disk always stays free.
+- **Files from others are opened with care.** Text is shown as plain text, never as a web page. On the phone, PDFs are drawn in an isolated process without network, files or permissions, and HEIC photos in a separate one. On Windows, HEIC and PDF go through Windows' own readers.
 - **Unfinished downloads** continue only if it is the same, unchanged file from the same PC and folder. Another file with the same name is saved separately.
 
 ## Third-party software in the phone app
 
 Besides the Rust crates (see `Cargo.lock`), the Android app includes:
 
-- [Media3](https://developer.android.com/media/media3) (ExoPlayer, UI) and [CameraX](https://developer.android.com/media/camera/camerax), from Google, Apache-2.0.
+- [Media3](https://developer.android.com/media/media3) (ExoPlayer, UI, session) and [CameraX](https://developer.android.com/media/camera/camerax), from Google, Apache-2.0.
 - [ZXing](https://github.com/zxing/zxing) core (QR code reader), Apache-2.0.
 - [media3-ffmpeg-decoder](https://github.com/putdotio/media3-ffmpeg-decoder) by put.io: Media3's FFmpeg audio module (Apache-2.0) built with [FFmpeg](https://ffmpeg.org), which is licensed under the LGPL 2.1 or later; this build has no GPL or non-free parts. The FFmpeg source it was built from is published next to it on Maven Central as `io.put:media3-ffmpeg-decoder:<version>`, file `media3-ffmpeg-decoder-<version>-ffmpeg-source.tar.xz`; the version used is in `crates/r3-desktop/gen/android/app/build.gradle.kts`. FFmpeg's licence text and build details are inside the APK under `META-INF/media3-ffmpeg-decoder/`.
 

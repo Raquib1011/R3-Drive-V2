@@ -4,8 +4,11 @@
 use leptos::{prelude::*, task::spawn_local};
 
 use crate::{
-    api::{call, Doing, NoArgs, SavedShare, ServerStatus, ShareInput, StartArgs, TitleArgs, Visitor},
-    util::{clean_path, folder_class, icons, middle_ellipsis, Fingerprint, Hold, HoldButton, Icon, PasswordInput},
+    api::{
+        call, Doing, NoArgs, PathArgs, Received, SavedShare, ServerStatus, Settings, SettingsArgs, ShareInput, StartArgs,
+        TitleArgs, Visitor,
+    },
+    util::{clean_path, folder_class, human, icons, middle_ellipsis, when, Fingerprint, Hold, HoldButton, Icon, PasswordInput},
 };
 
 const MIN_PASSWORD: usize = 6;
@@ -22,6 +25,8 @@ struct Row {
     /// Only what is typed now. Cleared once sharing starts: the PC keeps just
     /// a hash of it.
     password: RwSignal<String>,
+    /// Friends can send files to this PC. Off unless the owner turns it on.
+    inbox: RwSignal<bool>,
     /// The user typed a name, so don't overwrite it from the folder.
     name_touched: RwSignal<bool>,
     /// While sharing, this folder's card is open as a form.
@@ -29,7 +34,7 @@ struct Row {
 }
 
 impl Row {
-    fn new(id: usize, share_id: String, name: String, folder: String) -> Self {
+    fn new(id: usize, share_id: String, name: String, folder: String, inbox: bool) -> Self {
         Self {
             id,
             share_id: RwSignal::new(share_id),
@@ -37,6 +42,7 @@ impl Row {
             name: RwSignal::new(name),
             folder: RwSignal::new(folder),
             password: RwSignal::new(String::new()),
+            inbox: RwSignal::new(inbox),
             editing: RwSignal::new(false),
         }
     }
@@ -52,15 +58,16 @@ impl Row {
         }
     }
 
-    /// What Apply compares against: id, name and folder.
-    fn shape(self) -> (String, String, String) {
-        (self.share_id.get(), self.name.get().trim().to_string(), self.folder.get().trim().to_string())
+    /// What Apply compares against: id, name, folder and whether it takes files.
+    fn shape(self) -> Shape {
+        (self.share_id.get(), self.name.get().trim().to_string(), self.folder.get().trim().to_string(), self.inbox.get())
     }
 }
 
 /// The folders and port sharing was started with, to tell when there are
 /// changes to apply.
-type Snapshot = (Vec<(String, String, String)>, String);
+type Snapshot = (Vec<Shape>, String);
+type Shape = (String, String, String, bool);
 
 /// Why sharing can't start yet, naming the folder, or None if it can.
 /// `kept` are folders already shared, which keep their password if none is typed.
@@ -107,10 +114,10 @@ fn problem(rows: &[Row], kept: &[String], port: &str) -> Option<String> {
 pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
     let rows = RwSignal::new(Vec::<Row>::new());
     let next_id = StoredValue::new(0usize);
-    let add_row = move |share_id: String, name: String, folder: String| {
+    let add_row = move |share_id: String, name: String, folder: String, inbox: bool| {
         let id = next_id.get_value();
         next_id.set_value(id + 1);
-        let row = Row::new(id, share_id, name, folder);
+        let row = Row::new(id, share_id, name, folder, inbox);
         rows.update(|r| r.push(row));
         row
     };
@@ -118,7 +125,7 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
     let add_new = move || {
         spawn_local(async move {
             let share_id = call::<String>("new_share_id", NoArgs {}).await.unwrap_or_default();
-            add_row(share_id, String::new(), String::new());
+            add_row(share_id, String::new(), String::new(), false);
         });
     };
     let port = RwSignal::new("7878".to_string());
@@ -135,7 +142,7 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
     spawn_local(async move {
         let saved: Vec<SavedShare> = call("saved_shares", NoArgs {}).await.unwrap_or_default();
         for s in saved {
-            add_row(s.id, s.name, s.folder);
+            add_row(s.id, s.name, s.folder, s.inbox);
         }
         if let Ok(s) = call::<ServerStatus>("server_status", NoArgs {}).await {
             if s.running {
@@ -175,6 +182,7 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
                 name: r.name.get_untracked().trim().to_string(),
                 folder: r.folder.get_untracked().trim().to_string(),
                 password: r.password.get_untracked(),
+                inbox: r.inbox.get_untracked(),
             })
             .collect();
         let port_no: u16 = port.get_untracked().trim().parse().unwrap_or(7878);
@@ -220,6 +228,7 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
     // Who's here: read from this PC's own backend every few seconds while
     // sharing (a local command; nothing is asked of other devices).
     let visitors = RwSignal::new(Vec::<Visitor>::new());
+    let received = RwSignal::new(Vec::<Received>::new());
     let refresh = move || {
         if status.with_untracked(|s| s.running) {
             spawn_local(async move {
@@ -228,9 +237,15 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
                         visitors.set(v);
                     }
                 }
+                if let Ok(r) = call::<Vec<Received>>("received", NoArgs {}).await {
+                    if received.with_untracked(|cur| *cur != r) {
+                        received.set(r);
+                    }
+                }
             });
         } else if !visitors.with_untracked(Vec::is_empty) {
             visitors.set(Vec::new());
+            received.set(Vec::new());
         }
     };
     set_interval(refresh, std::time::Duration::from_secs(3));
@@ -239,6 +254,26 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
         status.with(|s| s.running);
         refresh();
     });
+
+    let takes_files = move || status.with(|s| s.running && s.shares.iter().any(|f| f.inbox));
+    let open_inbox = move |_| {
+        spawn_local(async move {
+            let path = call::<String>("inbox_folder", NoArgs {}).await.unwrap_or_default();
+            if let Err(e) = call::<()>("open_folder", PathArgs { path }).await {
+                error.set(e);
+            }
+        });
+    };
+    let settings = RwSignal::new(None::<Settings>);
+    spawn_local(async move { settings.set(call("settings", NoArgs {}).await.ok()) });
+    let set_awake = move |on: bool| {
+        settings.set(Some(Settings { keep_awake: on }));
+        spawn_local(async move {
+            if let Err(e) = call::<()>("change_settings", SettingsArgs { settings: Settings { keep_awake: on } }).await {
+                error.set(e);
+            }
+        });
+    };
 
     // The switch's knob squashes as it moves, but only once the user has
     // used it (not when the page first draws).
@@ -393,6 +428,32 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
             </section>
         </Show>
 
+        <Show when=takes_files>
+            <section class="here" aria-labelledby="got-title">
+                <div class="shelf-head">
+                    <h2 id="got-title">"Files friends sent"</h2>
+                    <button class="btn small" on:click=open_inbox><Icon d=icons::FOLDER />"Open folder"</button>
+                </div>
+                {move || {
+                    let list = received.get();
+                    if list.is_empty() {
+                        return view! { <p class="here-empty">"Nothing yet. Files show up here when they arrive."</p> }.into_any();
+                    }
+                    view! {
+                        <ul class="here-list">
+                            {list.into_iter().map(|f| view! {
+                                <li class="here-row">
+                                    <span class="mono ip">{f.from}</span>
+                                    <span class="what" title=f.name.clone()>{f.name.clone()}</span>
+                                    <span class="when">{human(f.size)}", "{when(Some(f.at))}</span>
+                                </li>
+                            }).collect_view()}
+                        </ul>
+                    }.into_any()
+                }}
+            </section>
+        </Show>
+
         <div class="share-foot">
             <div class="adv">
                 <button class="text-btn" aria-expanded=move || show_port.get().to_string()
@@ -408,6 +469,9 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
                     </label>
                 </Show>
             </div>
+            {move || settings.get().map(|s| view! {
+                <Check on=s.keep_awake label="Keep this PC awake while sharing" on_change=Callback::new(set_awake) />
+            })}
             <p class="why" aria-live="polite">{move || if busy.get() { None } else { blocked.get() }}</p>
             <div class="foot-keys">
                 <Show
@@ -431,6 +495,18 @@ pub fn SharePage(status: RwSignal<ServerStatus>) -> impl IntoView {
             </div>
         </div>
         <p class="error" role="alert">{move || error.get()}</p>
+    }
+}
+
+/// A box to tick, with its text.
+#[component]
+fn Check(#[prop(into)] on: Signal<bool>, label: &'static str, on_change: Callback<bool>) -> impl IntoView {
+    view! {
+        <button type="button" class="check" role="checkbox" aria-checked=move || on.get().to_string()
+            on:click=move |_| on_change.run(!on.get_untracked())>
+            <span class="box" aria-hidden="true"><Icon d=icons::CHECK /></span>
+            <span>{label}</span>
+        </button>
     }
 }
 
@@ -498,6 +574,9 @@ fn FolderCard(
                         <span class="folder-path mono" title=move || r.folder.get()>{move || middle_ellipsis(&r.folder.get(), 34)}</span>
                         <div class="folder-meta">
                             <span>{move || if r.password.with(|p| p.is_empty()) { "Password set" } else { "New password, not applied yet" }}</span>
+                            <Show when=move || r.inbox.get()>
+                                <span>"Takes files"</span>
+                            </Show>
                             <Show when=move || { watching() > 0 }>
                                 <span class="watching">{move || format!("{} watching", watching())}</span>
                             </Show>
@@ -536,6 +615,7 @@ fn FolderCard(
                         <button class="btn small" on:click=browse>"Browse…"</button>
                     </div>
                     <PasswordInput value=r.password placeholder=placeholder label="Password for this folder" autocomplete="new-password" />
+                    <Check on=r.inbox label="Friends can send files to this PC" on_change=Callback::new(move |v| r.inbox.set(v)) />
                     <Show when=move || shared() && r.editing.get()>
                         <button class="text-btn small done" on:click=move |_| r.editing.set(false)>"Done"</button>
                     </Show>
@@ -551,6 +631,7 @@ fn doing_text(v: &Visitor) -> String {
         Doing::Browsing { path } if path.is_empty() => format!("Looking in {}", v.share),
         Doing::Browsing { path } => format!("Looking in {} › {}", v.share, path.replace('/', " › ")),
         Doing::File { name } => format!("Opened {name} in {}", v.share),
+        Doing::Sending { name } => format!("Sending you {name}"),
     }
 }
 

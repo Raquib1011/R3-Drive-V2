@@ -8,13 +8,17 @@ use wasm_bindgen::JsCast;
 
 use crate::{
     api::{
-        self, call, AddrArgs, ConnArgs, ConnPathArgs, DownloadArgs, Entry, FoundServer, LoginArgs, NoArgs, PathArgs,
-        Probe, Progress, ShareInfo, TitleArgs, TrustArgs,
+        self, call, AddrArgs, ConnArgs, ConnPathArgs, Entry, FoundServer, LoginArgs, NoArgs, PathArgs, Probe, SaveItem,
+        ShareInfo, TitleArgs, TrustArgs,
     },
+    library::{ContinueRow, Library, Thumb},
+    player::Player,
+    transfers::TransferList,
     util::{
-        clock, folder_class, human, icons, time_left, when, with_hint, Empty, Fingerprint, Icon, Kind, KindTile,
-        PasswordInput,
+        arrange, clock, folder_class, human, icons, join, logged_out, parent, unreachable, view_as, when, with_hint, Empty,
+        Fingerprint, Icon, Kind, PasswordInput, Sort, Trail, LOGGED_OUT, PC_GONE,
     },
+    viewer::Viewer,
     Tab,
 };
 
@@ -23,102 +27,6 @@ pub(crate) enum Mode {
     Empty,
     Shares,
     Browse,
-}
-
-#[derive(Clone, Copy, PartialEq)]
-enum Sort {
-    Name,
-    Size,
-    Newest,
-}
-
-#[derive(Clone, PartialEq)]
-pub(crate) enum DlState {
-    Running,
-    Done,
-    Failed(String),
-}
-
-#[derive(Clone)]
-pub(crate) struct Download {
-    pub id: String,
-    pub name: String,
-    pub dest: String,
-    pub done: RwSignal<u64>,
-    pub total: RwSignal<Option<u64>>,
-    pub state: RwSignal<DlState>,
-    /// Bytes per second, smoothed (0 until there is a measurement).
-    pub rate: RwSignal<f64>,
-    /// When and at how many bytes the speed was last measured.
-    sample: StoredValue<(f64, u64)>,
-}
-
-impl Download {
-    pub fn new(id: String, name: String, dest: String) -> Self {
-        Self {
-            id,
-            name,
-            dest,
-            done: RwSignal::new(0),
-            total: RwSignal::new(None),
-            state: RwSignal::new(DlState::Running),
-            rate: RwSignal::new(0.0),
-            sample: StoredValue::new((js_sys::Date::now(), 0)),
-        }
-    }
-
-    /// 0 to 100, or None while the size is unknown.
-    pub fn percent(&self) -> Option<f64> {
-        if self.state.get() == DlState::Done {
-            return Some(100.0);
-        }
-        match self.total.get() {
-            Some(t) if t > 0 => Some((self.done.get() as f64 / t as f64 * 100.0).min(100.0)),
-            _ => None,
-        }
-    }
-
-    /// "3.1 MB/s, 2 min left" while it runs and the numbers are known.
-    pub fn speed_text(&self) -> Option<String> {
-        let rate = self.rate.get();
-        if self.state.get() != DlState::Running || rate < 1.0 {
-            return None;
-        }
-        let speed = format!("{}/s", human(rate as u64));
-        Some(match self.total.get() {
-            Some(t) if t > self.done.get() => {
-                format!("{speed}, {} left", time_left((t - self.done.get()) as f64 / rate))
-            }
-            _ => speed,
-        })
-    }
-}
-
-/// Applies a `download-progress` event to the matching row.
-pub(crate) fn apply_progress(list: RwSignal<Vec<Download>>, p: Progress) {
-    list.with_untracked(|v| {
-        if let Some(d) = v.iter().find(|d| d.id == p.id) {
-            if let Some(err) = p.error {
-                d.state.set(DlState::Failed(err));
-                return;
-            }
-            // Speed: measured at most twice a second, smoothed so it doesn't jump.
-            let now = js_sys::Date::now();
-            let (then, before) = d.sample.get_value();
-            let secs = (now - then) / 1000.0;
-            if secs >= 0.5 && p.done >= before {
-                let instant = (p.done - before) as f64 / secs;
-                let old = d.rate.get_untracked();
-                d.rate.set(if old == 0.0 { instant } else { old * 0.7 + instant * 0.3 });
-                d.sample.set_value((now, p.done));
-            }
-            d.done.set(p.done);
-            d.total.set(p.total);
-            if p.finished {
-                d.state.set(DlState::Done);
-            }
-        }
-    });
 }
 
 /// All of the Connect state. Every field is a signal, so this is `Copy` and
@@ -146,26 +54,36 @@ pub(crate) struct Ctx {
     locked: RwSignal<Option<(String, f64)>>,
     /// The time, once a second, for countdowns.
     now: RwSignal<f64>,
-    player: RwSignal<Option<(String, String)>>,
-    downloads: RwSignal<Vec<Download>>,
-    show_downloads: RwSignal<bool>,
+    /// Playing, looking, saving and sending (library.rs).
+    lib: Library,
+    /// This folder takes files from friends.
+    inbox: RwSignal<bool>,
     filter: RwSignal<String>,
     sort: RwSignal<Sort>,
     grid: RwSignal<bool>,
     selected: RwSignal<Option<String>>,
+    /// The PC is taking more than a moment to answer.
+    waiting: RwSignal<bool>,
+    trail: StoredValue<Trail>,
+    /// Counts what the person asked for. An answer that comes after they
+    /// moved on (its number is no longer the latest) is ignored.
+    turn: StoredValue<u32>,
 }
 
 impl Ctx {
     pub(crate) fn new() -> Self {
+        let (conn, error) = (RwSignal::new(None), RwSignal::new(String::new()));
         let ctx = Self {
+            lib: Library::new(conn, error, false),
+            inbox: RwSignal::new(false),
             found: RwSignal::new(Vec::new()),
             searching: RwSignal::new(false),
             searched: RwSignal::new(false),
-            error: RwSignal::new(String::new()),
+            error,
             mode: RwSignal::new(Mode::Empty),
             addr: RwSignal::new(String::new()),
             shares: RwSignal::new(Vec::new()),
-            conn: RwSignal::new(None),
+            conn,
             share_id: RwSignal::new(String::new()),
             share_name: RwSignal::new(String::new()),
             path: RwSignal::new(String::new()),
@@ -176,17 +94,63 @@ impl Ctx {
             login_busy: RwSignal::new(false),
             locked: RwSignal::new(None),
             now: RwSignal::new(js_sys::Date::now()),
-            player: RwSignal::new(None),
-            downloads: RwSignal::new(Vec::new()),
-            show_downloads: RwSignal::new(false),
             filter: RwSignal::new(String::new()),
             sort: RwSignal::new(Sort::Name),
             grid: RwSignal::new(true),
             selected: RwSignal::new(None),
+            waiting: RwSignal::new(false),
+            trail: StoredValue::new(Trail::default()),
+            turn: StoredValue::new(0),
         };
         set_interval(move || ctx.now.set(js_sys::Date::now()), std::time::Duration::from_secs(1));
-        api::listen::<Progress>("download-progress", move |p| apply_progress(ctx.downloads, p));
         ctx
+    }
+
+    /// Starts something new: answers still on their way no longer count.
+    fn next_turn(self) -> u32 {
+        self.turn.update_value(|t| *t = t.wrapping_add(1));
+        self.waiting.set(false);
+        self.turn.get_value()
+    }
+
+    fn is_current(self, turn: u32) -> bool {
+        self.turn.get_value() == turn
+    }
+
+    /// Like `next_turn`, and says "Waiting for the PC…" if it takes a while.
+    fn asking(self) -> u32 {
+        let turn = self.next_turn();
+        set_timeout(
+            move || {
+                if self.is_current(turn) {
+                    self.waiting.set(true);
+                }
+            },
+            std::time::Duration::from_millis(1500),
+        );
+        turn
+    }
+
+    /// The answer to `turn` is here. False if it is no longer wanted.
+    fn answered(self, turn: u32) -> bool {
+        let wanted = self.is_current(turn);
+        if wanted {
+            self.next_turn();
+        }
+        wanted
+    }
+
+    /// The open PC doesn't answer any more: back to the start.
+    fn lost(self) {
+        self.next_turn();
+        self.leave();
+        self.login_for.set(None);
+        self.mode.set(Mode::Empty);
+        self.found.update(|f| f.retain(|pc| pc.addr != self.addr.get_untracked()));
+        self.addr.set(String::new());
+        self.shares.set(Vec::new());
+        self.search();
+        self.error.set(PC_GONE.into());
     }
 
     fn search(self) {
@@ -205,8 +169,13 @@ impl Ctx {
     /// Checks the server's certificate; asks the user to trust it the first time.
     fn open_server(self, addr: String) {
         self.error.set(String::new());
+        let turn = self.asking();
         spawn_local(async move {
-            match call::<Probe>("probe", AddrArgs { addr }).await {
+            let probed = call::<Probe>("probe", AddrArgs { addr }).await;
+            if !self.answered(turn) {
+                return;
+            }
+            match probed {
                 Ok(p) if p.trusted => self.load_shares(p.addr).await,
                 Ok(p) => self.trust.set(Some(p)),
                 Err(e) => self.error.set(with_hint(e)),
@@ -226,8 +195,13 @@ impl Ctx {
     }
 
     async fn load_shares(self, addr: String) {
-        self.leave().await;
-        match call::<Vec<ShareInfo>>("list_shares", AddrArgs { addr: addr.clone() }).await {
+        self.leave();
+        let turn = self.asking();
+        let listed = call::<Vec<ShareInfo>>("list_shares", AddrArgs { addr: addr.clone() }).await;
+        if !self.answered(turn) {
+            return;
+        }
+        match listed {
             Ok(s) => {
                 self.addr.set(addr);
                 self.shares.set(s);
@@ -261,23 +235,36 @@ impl Ctx {
     fn submit_password(self, password: String) {
         let Some(share) = self.login_for.get_untracked() else { return };
         self.login_busy.set(true);
+        let turn = self.next_turn();
         spawn_local(async move {
             let addr = self.addr.get_untracked();
-            let args = LoginArgs { addr: addr.clone(), share_id: share.id.clone(), password };
-            match api::login(args).await {
+            let args = LoginArgs { addr: addr.clone(), share_id: share.id.clone(), password, name: share.name.clone() };
+            let result = api::login(args).await;
+            if !self.is_current(turn) {
+                // The password box was closed meanwhile.
+                match result {
+                    Ok(conn) => Self::log_out(conn),
+                    Err(e) => e.locked_secs.into_iter().for_each(|secs| self.pause(addr.clone(), secs)),
+                }
+                return;
+            }
+            match result {
                 Ok(conn) => {
-                    self.leave().await;
+                    self.leave();
                     self.conn.set(Some(conn));
                     self.share_id.set(share.id);
                     self.share_name.set(share.name);
+                    self.inbox.set(share.inbox);
                     self.login_for.set(None);
                     self.locked.set(None);
                     self.browse(String::new());
                 }
                 Err(e) => {
                     if let Some(secs) = e.locked_secs {
-                        self.locked.set(Some((addr, js_sys::Date::now() + secs as f64 * 1000.0)));
+                        self.pause(addr, secs);
                         self.login_error.set(String::new());
+                    } else if unreachable(&e.message) {
+                        self.lost();
                     } else {
                         self.login_error.set(e.message);
                     }
@@ -287,123 +274,155 @@ impl Ctx {
         });
     }
 
-    async fn leave(self) {
-        if let Some(c) = self.conn.get_untracked() {
-            self.conn.set(None);
-            let _ = call::<()>("logout", ConnArgs { conn_id: c }).await;
+    /// That PC paused this device after wrong passwords.
+    fn pause(self, addr: String, secs: u64) {
+        self.locked.set(Some((addr, js_sys::Date::now() + secs as f64 * 1000.0)));
+    }
+
+    /// Leaves the password box; an answer still on its way is ignored.
+    fn close_login(self) {
+        self.login_for.set(None);
+        if self.login_busy.get_untracked() {
+            self.next_turn();
+            self.login_busy.set(false);
         }
     }
 
+    /// Tells the PC in the background: a PC that is gone can't hold this up.
+    fn log_out(conn: u64) {
+        spawn_local(async move {
+            let _ = call::<()>("logout", ConnArgs { conn_id: conn }).await;
+        });
+    }
+
+    /// Leaves the open folder.
+    fn leave(self) {
+        if let Some(c) = self.conn.get_untracked() {
+            self.conn.set(None);
+            Self::log_out(c);
+        }
+        self.trail.update_value(Trail::clear);
+    }
+
+    /// "Leave folder": back to the PC's folders, checking quietly that the
+    /// PC is still there and which folders it shares now.
+    fn close_folder(self) {
+        self.leave();
+        self.error.set(String::new());
+        self.mode.set(Mode::Shares);
+        let turn = self.next_turn();
+        let addr = self.addr.get_untracked();
+        spawn_local(async move {
+            let listed = call::<Vec<ShareInfo>>("list_shares", AddrArgs { addr }).await;
+            if !self.is_current(turn) {
+                return;
+            }
+            match listed {
+                Ok(shares) if shares != self.shares.get_untracked() => self.shares.set(shares),
+                Err(e) if unreachable(&e) => self.lost(),
+                _ => {}
+            }
+        });
+    }
+
+    /// Opens a folder. One we came through is shown at once, as it was, and
+    /// brought up to date when the PC answers.
     fn browse(self, path: String) {
         let Some(conn) = self.conn.get_untracked() else { return };
         self.error.set(String::new());
+        let seen = self.trail.with_value(|t| t.get(&path));
+        let turn = if seen.is_some() { self.next_turn() } else { self.asking() };
+        if let Some(entries) = seen {
+            self.show_folder(path.clone(), entries);
+        }
         spawn_local(async move {
-            match call::<Vec<Entry>>("list_dir", ConnPathArgs { conn_id: conn, path: path.clone() }).await {
+            let listed = call::<Vec<Entry>>("list_dir", ConnPathArgs { conn_id: conn, path: path.clone() }).await;
+            if !self.answered(turn) {
+                return;
+            }
+            match listed {
                 Ok(e) => {
-                    // Coming back up, the folder we were in stays selected.
-                    let came_from = self.path.get_untracked().strip_prefix(&path).and_then(|rest| {
-                        rest.trim_start_matches('/').split('/').next().map(String::from)
-                    });
-                    self.filter.set(String::new());
-                    self.selected.set(came_from.filter(|n| !n.is_empty() && e.iter().any(|x| &x.name == n)));
-                    self.path.set(path);
-                    self.entries.set(e);
-                    self.mode.set(Mode::Browse);
-                }
-                Err(e) => {
-                    if e.to_lowercase().contains("not logged in") || e.to_lowercase().contains("session expired") {
-                        self.conn.set(None);
-                        self.mode.set(Mode::Shares);
+                    let shown = self.mode.get_untracked() == Mode::Browse && self.path.with_untracked(|p| *p == path);
+                    if !shown {
+                        self.show_folder(path, e);
+                    } else if self.entries.with_untracked(|now| *now != e) {
+                        // Only new contents: the search text and the selected file stay.
+                        self.trail.update_value(|t| t.enter(&path, e.clone()));
+                        self.entries.set(e);
                     }
-                    self.error.set(e);
                 }
+                Err(e) if unreachable(&e) => self.lost(),
+                // The login ended, or the shared folder itself is gone.
+                Err(e) if logged_out(&e) || path.is_empty() => {
+                    self.close_folder();
+                    self.error.set(LOGGED_OUT.into());
+                }
+                Err(e) => self.error.set(e),
             }
         });
+    }
+
+    fn show_folder(self, path: String, entries: Vec<Entry>) {
+        self.trail.update_value(|t| t.enter(&path, entries.clone()));
+        // Coming back up, the folder we were in stays selected.
+        let came_from = self
+            .path
+            .get_untracked()
+            .strip_prefix(&path)
+            .and_then(|rest| rest.trim_start_matches('/').split('/').next().map(String::from));
+        self.filter.set(String::new());
+        self.lib.clear_marks();
+        self.selected.set(came_from.filter(|n| !n.is_empty() && entries.iter().any(|x| &x.name == n)));
+        self.path.set(path);
+        self.entries.set(entries);
+        self.mode.set(Mode::Browse);
     }
 
     fn up(self) {
         let path = self.path.get_untracked();
-        if !path.is_empty() {
-            self.browse(path.rsplit_once('/').map(|(a, _)| a.to_string()).unwrap_or_default());
+        if let Some(above) = parent(&path) {
+            self.browse(above.to_string());
         }
     }
 
     fn full_path(self, name: &str) -> String {
-        let path = self.path.get_untracked();
-        if path.is_empty() {
-            name.to_string()
-        } else {
-            format!("{path}/{name}")
-        }
-    }
-
-    fn download(self, path: String, name: String, folder: Option<String>) {
-        let Some(conn) = self.conn.get_untracked() else { return };
-        spawn_local(async move {
-            match call::<String>("download", DownloadArgs { conn_id: conn, path: path.clone(), folder }).await {
-                Ok(dest) => {
-                    // Downloading the same file again saves it under a new
-                    // name ("x (1).ext"), so the row starts over with it.
-                    let id = format!("{conn}:{path}");
-                    self.downloads.update(|v| {
-                        v.retain(|d| d.id != id);
-                        v.insert(0, Download::new(id, name, dest))
-                    });
-                }
-                Err(e) => self.error.set(e),
-            }
-        });
+        join(&self.path.get_untracked(), name)
     }
 
     /// "Save to…": asks for a folder first.
-    fn save_to(self, path: String, name: String) {
+    fn save_to(self, items: Vec<SaveItem>) {
         spawn_local(async move {
             if let Ok(Some(f)) = call::<Option<String>>("pick_folder", TitleArgs { title: "Save to folder".into() }).await {
-                self.download(path, name, Some(f));
+                self.lib.save(items, Some(f));
             }
         });
     }
 
-    fn play(self, path: String, name: String) {
-        let Some(conn) = self.conn.get_untracked() else { return };
-        spawn_local(async move {
-            match call::<String>("stream_url", ConnPathArgs { conn_id: conn, path }).await {
-                Ok(url) => self.player.set(Some((name, url))),
-                Err(e) => self.error.set(e),
-            }
-        });
+    /// What Save works on: everything chosen, or else the selected one.
+    fn to_save(self, selected: Option<Entry>) -> Vec<SaveItem> {
+        let marked = self.lib.marked_items();
+        if marked.is_empty() { selected.map(|e| self.item(&e)).into_iter().collect() } else { marked }
     }
 
-    /// Enter or double-click: open a folder, play media, else save it.
+    fn item(self, e: &Entry) -> SaveItem {
+        SaveItem { path: self.full_path(&e.name), is_dir: e.is_dir }
+    }
+
+    /// Enter or double-click: open a folder, play or show a file, else save it.
     fn activate(self, e: &Entry) {
-        let full = self.full_path(&e.name);
         if e.is_dir {
-            self.browse(full);
-        } else if Kind::of(&e.name, false).playable() {
-            self.play(full, e.name.clone());
+            self.browse(self.full_path(&e.name));
         } else {
-            self.download(full, e.name.clone(), None);
+            let shown = arrange(&self.entries.get_untracked(), &self.filter.get_untracked(), self.sort.get_untracked());
+            if !self.lib.open(&self.path.get_untracked(), &shown, &e.name) {
+                self.lib.save(vec![self.item(e)], None);
+            }
         }
     }
 
     /// The folder's entries after the filter and sort (folders first).
     fn visible(self) -> Vec<Entry> {
-        let filter = self.filter.get().trim().to_lowercase();
-        let mut list: Vec<Entry> = self
-            .entries
-            .get()
-            .into_iter()
-            .filter(|e| filter.is_empty() || e.name.to_lowercase().contains(&filter))
-            .collect();
-        let sort = self.sort.get();
-        list.sort_by(|a, b| {
-            b.is_dir.cmp(&a.is_dir).then_with(|| match sort {
-                Sort::Name => a.name.to_lowercase().cmp(&b.name.to_lowercase()),
-                Sort::Size => b.size.cmp(&a.size).then_with(|| a.name.cmp(&b.name)),
-                Sort::Newest => b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)),
-            })
-        });
-        list
+        arrange(&self.entries.get(), &self.filter.get(), self.sort.get())
     }
 }
 
@@ -529,8 +548,6 @@ pub fn ConnectPage(tab: RwSignal<Tab>, ctx: Ctx) -> impl IntoView {
         }
     });
 
-    let running = move || ctx.downloads.with(|d| d.iter().filter(|d| d.state.get() == DlState::Running).count());
-
     view! {
         <div class="cx">
             {move || match ctx.mode.get() {
@@ -539,7 +556,10 @@ pub fn ConnectPage(tab: RwSignal<Tab>, ctx: Ctx) -> impl IntoView {
                 Mode::Browse => view! { <Browser ctx=ctx /> }.into_any(),
             }}
             <p class="error" role="alert">{move || ctx.error.get()}</p>
-            <Show when=move || { running() > 0 }>
+            <Show when=move || ctx.waiting.get()>
+                <p class="cx-wait" role="status"><span class="m-spinner" aria-hidden="true"></span>"Waiting for the PC…"</p>
+            </Show>
+            <Show when=move || { ctx.lib.transfers.active() > 0 }>
                 <DownloadPill ctx=ctx />
             </Show>
         </div>
@@ -547,16 +567,17 @@ pub fn ConnectPage(tab: RwSignal<Tab>, ctx: Ctx) -> impl IntoView {
         <DownloadsDialog ctx=ctx />
         <TrustDialog ctx=ctx />
         <PasswordDialog ctx=ctx />
-        <Player ctx=ctx />
+        <Player lib=ctx.lib />
+        <Viewer lib=ctx.lib />
     }
 }
 
-/// The Downloads key in each screen's header, with how many there are.
+/// The Downloads key in each screen's header, with how many are going on.
 #[component]
 fn DownloadsKey(ctx: Ctx) -> impl IntoView {
-    let count = move || ctx.downloads.with(|d| d.len());
+    let count = move || ctx.lib.transfers.active();
     view! {
-        <button class="btn dl-key" on:click=move |_| ctx.show_downloads.set(true)>
+        <button class="btn dl-key" on:click=move |_| ctx.lib.transfers.shown.set(true)>
             <Icon d=icons::DOWNLOAD />
             "Downloads"
             <Show when=move || { count() > 0 }>
@@ -660,9 +681,12 @@ fn Browser(ctx: Ctx) -> impl IntoView {
     let list_ref: NodeRef<html::Div> = NodeRef::new();
     let visible = Memo::new(move |_| ctx.visible());
 
-    // A new folder: put the keyboard on its files.
+    // A new folder, or back from a photo or film: the keyboard goes to the files.
     Effect::new(move |_| {
         ctx.path.track();
+        if ctx.lib.viewer.with(Option::is_some) || ctx.lib.player.with(Option::is_some) {
+            return;
+        }
         if let Some(el) = list_ref.get() {
             let _ = el.focus();
         }
@@ -693,7 +717,16 @@ fn Browser(ctx: Ctx) -> impl IntoView {
         }
     };
 
+    let mark_all = move || {
+        ctx.lib.marking.set(true);
+        ctx.lib.marked.set(visible.with_untracked(|v| v.iter().map(|e| (ctx.full_path(&e.name), e.is_dir)).collect()));
+    };
+
     let on_key = move |ev: KeyboardEvent| {
+        // Something is open over the files: the keys are for that.
+        if ctx.lib.viewer.with_untracked(Option::is_some) || ctx.lib.player.with_untracked(Option::is_some) {
+            return;
+        }
         if in_text_box(&ev) {
             return;
         }
@@ -723,13 +756,20 @@ fn Browser(ctx: Ctx) -> impl IntoView {
                 }
             }
             "Backspace" => ctx.up(),
+            " " => {
+                if let Some(e) = selected_entry() {
+                    ctx.lib.mark(ctx.full_path(&e.name), e.is_dir);
+                }
+            }
+            "a" | "A" if ev.ctrl_key() => mark_all(),
+            "Escape" if ctx.lib.marking.get_untracked() => ctx.lib.clear_marks(),
             "s" | "S" if ev.ctrl_key() => {
-                if let Some(e) = selected_entry().filter(|e| !e.is_dir) {
-                    let full = ctx.full_path(&e.name);
+                let items = ctx.to_save(selected_entry());
+                if !items.is_empty() {
                     if ev.shift_key() {
-                        ctx.save_to(full, e.name);
+                        ctx.save_to(items);
                     } else {
-                        ctx.download(full, e.name, None);
+                        ctx.lib.save(items, None);
                     }
                 }
             }
@@ -786,11 +826,13 @@ fn Browser(ctx: Ctx) -> impl IntoView {
                     {crumbs}
                 </nav>
                 <div class="cx-actions">
+                    <Show when=move || ctx.inbox.get()>
+                        <button class="btn" title="They land in a folder of their own on that PC" on:click=move |_| ctx.lib.send()>
+                            <Icon d=icons::SHARE />"Send files"
+                        </button>
+                    </Show>
                     <DownloadsKey ctx=ctx />
-                    <button class="btn" on:click=move |_| spawn_local(async move {
-                        ctx.leave().await;
-                        ctx.mode.set(Mode::Shares);
-                    })>"Leave folder"</button>
+                    <button class="btn" on:click=move |_| ctx.close_folder()>"Leave folder"</button>
                 </div>
             </header>
 
@@ -811,14 +853,15 @@ fn Browser(ctx: Ctx) -> impl IntoView {
                             }
                         } />
                 </label>
+                <button class="btn small" class:save=move || ctx.lib.marking.get() aria-pressed=move || ctx.lib.marking.get().to_string()
+                    title="Choose several files or folders (Space, Ctrl+A)"
+                    on:click=move |_| if ctx.lib.marking.get_untracked() { ctx.lib.clear_marks() } else { ctx.lib.marking.set(true) }>
+                    <Icon d=icons::CHECK />"Select"
+                </button>
                 <label class="sort">
                     <span>"Sort"</span>
                     <select aria-label="Sort by"
-                        on:change=move |ev| ctx.sort.set(match event_target_value(&ev).as_str() {
-                            "size" => Sort::Size,
-                            "newest" => Sort::Newest,
-                            _ => Sort::Name,
-                        })>
+                        on:change=move |ev| ctx.sort.set(Sort::from_value(&event_target_value(&ev)))>
                         <option value="name" selected=move || ctx.sort.get() == Sort::Name>"Name"</option>
                         <option value="size" selected=move || ctx.sort.get() == Sort::Size>"Size"</option>
                         <option value="newest" selected=move || ctx.sort.get() == Sort::Newest>"Newest"</option>
@@ -836,13 +879,33 @@ fn Browser(ctx: Ctx) -> impl IntoView {
                 </div>
             </div>
 
+            <Show when=move || ctx.path.with(String::is_empty) && ctx.filter.with(String::is_empty)>
+                <ContinueRow lib=ctx.lib />
+            </Show>
+            <Show when=move || ctx.lib.marking.get()>
+                <div class="mark-bar" role="status">
+                    <strong>{move || match ctx.lib.marked.with(|m| m.len()) {
+                        0 => "Click what you want to save".to_string(),
+                        1 => "1 chosen".to_string(),
+                        n => format!("{n} chosen"),
+                    }}</strong>
+                    <button class="btn small" on:click=move |_| mark_all()>"All"</button>
+                    <button class="btn small save" disabled=move || ctx.lib.marked.with(|m| m.is_empty())
+                        on:click=move |_| ctx.lib.save(ctx.to_save(None), None)>"Save"</button>
+                    <button class="btn small" disabled=move || ctx.lib.marked.with(|m| m.is_empty())
+                        on:click=move |_| ctx.save_to(ctx.to_save(None))>"Save to…"</button>
+                    <button class="btn small" on:click=move |_| ctx.lib.clear_marks()>"Cancel"</button>
+                </div>
+            </Show>
+
             <div class="files" class:grid=move || ctx.grid.get() class:list=move || !ctx.grid.get()
                 node_ref=list_ref tabindex="0" role="listbox"
-                aria-label="Files. Arrow keys choose, Enter opens or plays, Ctrl+S saves, Backspace goes up."
+                aria-label="Files. Arrow keys move, Enter opens or plays, Space chooses several, Ctrl+S saves, Backspace goes up."
+                aria-multiselectable="true"
                 aria-activedescendant=move || ctx.selected.get().map(|n| tile_id(&n))>
                 {tiles}
             </div>
-            <p class="keys-hint">"Arrow keys choose · Enter opens or plays · Ctrl+S saves · Backspace goes up"</p>
+            <p class="keys-hint">"Arrow keys move · Enter opens or plays · Space chooses several · Ctrl+S saves · Backspace goes up"</p>
         </div>
     }
 }
@@ -859,39 +922,47 @@ fn FileTile(ctx: Ctx, e: Entry) -> impl IntoView {
     };
     let meta = if e.is_dir { "Folder".to_string() } else { human(e.size) };
     let full = ctx.full_path(&e.name);
-    let (p1, p2, p3, p4) = (full.clone(), full.clone(), full.clone(), full);
-    let (n1, n2, n3) = (name.clone(), name.clone(), name.clone());
-    let entry = e.clone();
+    let marked = {
+        let (p, dir) = (full.clone(), e.is_dir);
+        move || ctx.lib.is_marked(&p, dir)
+    };
+    let (marked2, sel2, sel3) = (marked.clone(), is_sel.clone(), is_sel.clone());
+    let entry = StoredValue::new(e.clone());
     let sel_name = name.clone();
+    // What Enter does with it, if it is more than saving.
+    let open = if e.is_dir {
+        Some("Open")
+    } else if kind.playable() {
+        Some("Play")
+    } else {
+        view_as(&e.name).map(|_| "View")
+    };
+    let open_class = if e.is_dir { "btn small" } else { "btn small primary" };
     view! {
-        <div class="ftile" class:sel=is_sel.clone() class:dir=e.is_dir id=tile_id(&name) role="option"
-            aria-selected=move || is_sel().to_string()
-            on:click=move |_| ctx.selected.set(Some(sel_name.clone()))
-            on:dblclick=move |_| ctx.activate(&entry)>
-            <KindTile kind=kind />
+        <div class="ftile" class:sel=sel2 class:marked=marked class:dir=e.is_dir id=tile_id(&name) role="option"
+            aria-selected=move || (is_sel() || marked2()).to_string()
+            on:click=move |ev| {
+                ctx.selected.set(Some(sel_name.clone()));
+                if ctx.lib.marking.get_untracked() || ev.ctrl_key() {
+                    ctx.lib.mark(entry.with_value(|e| ctx.full_path(&e.name)), e.is_dir);
+                }
+            }
+            on:dblclick=move |_| if !ctx.lib.marking.get_untracked() { entry.with_value(|e| ctx.activate(e)) }>
+            <Thumb lib=ctx.lib path=full kind=kind modified=e.modified />
             <span class="fname" title=name.clone()>{name.clone()}</span>
             <span class="fmeta" class:mono=!e.is_dir>{meta}</span>
             <span class="fwhen">{when(e.modified)}</span>
-            <Show when=is_sel.clone()>
+            <Show when=move || sel3() && !ctx.lib.marking.get()>
                 <span class="facts" on:dblclick=|ev| ev.stop_propagation()>
-                    {if e.is_dir {
-                        let p = p4.clone();
-                        view! { <button class="btn small save" on:click=move |_| ctx.browse(p.clone())>"Open"</button> }.into_any()
-                    } else {
-                        let (p1, p2, p3) = (p1.clone(), p2.clone(), p3.clone());
-                        let (n1, n2, n3) = (n1.clone(), n2.clone(), n3.clone());
-                        view! {
-                            {kind.playable().then(|| view! {
-                                <button class="btn small primary" on:click=move |_| ctx.play(p1.clone(), n1.clone())>"Play"</button>
-                            })}
-                            <button class="btn small save" title="Save to the Downloads folder (Ctrl+S)"
-                                on:click=move |_| ctx.download(p2.clone(), n2.clone(), None)>"Save"</button>
-                            <button class="icon-btn small" title="Save to a folder… (Ctrl+Shift+S)" aria-label="Save to a folder"
-                                on:click=move |_| ctx.save_to(p3.clone(), n3.clone())>
-                                <Icon d=icons::FOLDER />
-                            </button>
-                        }.into_any()
-                    }}
+                    {open.map(|label| view! {
+                        <button class=open_class on:click=move |_| entry.with_value(|e| ctx.activate(e))>{label}</button>
+                    })}
+                    <button class="btn small save" title="Save to the Downloads folder (Ctrl+S)"
+                        on:click=move |_| ctx.lib.save(entry.with_value(|e| vec![ctx.item(e)]), None)>"Save"</button>
+                    <button class="icon-btn small" title="Save to a folder… (Ctrl+Shift+S)" aria-label="Save to a folder"
+                        on:click=move |_| ctx.save_to(entry.with_value(|e| vec![ctx.item(e)]))>
+                        <Icon d=icons::FOLDER />
+                    </button>
                 </span>
             </Show>
         </div>
@@ -900,34 +971,22 @@ fn FileTile(ctx: Ctx, e: Entry) -> impl IntoView {
 
 // ---------- downloads ----------
 
-/// While something downloads: the newest one, with a Downloads key.
+/// While something is saved or sent: the current one, with a Downloads key.
 #[component]
 fn DownloadPill(ctx: Ctx) -> impl IntoView {
-    let current = move || ctx.downloads.with(|d| d.iter().find(|d| d.state.get() == DlState::Running).cloned());
+    let list = ctx.lib.transfers;
+    let current = Memo::new(move |_| list.current().map(|r| r.id));
     view! {
-        {move || current().map(|d| {
-            let (d1, d2) = (d.clone(), d.clone());
-            let others = move || ctx.downloads.with(|v| v.iter().filter(|x| x.state.get() == DlState::Running).count()) - 1;
-            view! {
-                <div class="dl-pill" role="status">
-                    <span class="name" title=d.dest.clone()>{d.name.clone()}</span>
-                    <div class="bar"><div style:width=move || format!("{}%", d1.percent().unwrap_or(0.0))></div></div>
-                    <span class="mono pct">
-                        {move || {
-                            let pct = d2.percent().map(|p| format!("{p:.0}%")).unwrap_or_else(|| human(d2.done.get()));
-                            let left = match (d2.total.get(), d2.rate.get()) {
-                                (Some(t), r) if r >= 1.0 && t > d2.done.get() => format!(", {}", time_left((t - d2.done.get()) as f64 / r)),
-                                _ => String::new(),
-                            };
-                            format!("{pct}{left}")
-                        }}
-                    </span>
-                    <Show when=move || { others() > 0 }>
-                        <span class="more">{move || format!("+{}", others())}</span>
-                    </Show>
-                    <button class="btn small" on:click=move |_| ctx.show_downloads.set(true)>"Downloads"</button>
-                </div>
-            }
+        {move || current.get().and_then(|_| list.current()).map(|r| view! {
+            <div class="dl-pill" role="status">
+                <span class="name">{move || r.now.with(|t| t.name.clone())}</span>
+                <div class="bar"><div style:width=move || r.width()></div></div>
+                <span class="mono pct">{move || r.short()}</span>
+                <Show when=move || { list.active() > 1 }>
+                    <span class="more">{move || format!("+{}", list.active().saturating_sub(1))}</span>
+                </Show>
+                <button class="btn small" on:click=move |_| list.shown.set(true)>"Downloads"</button>
+            </div>
         })}
     }
 }
@@ -944,52 +1003,20 @@ fn DownloadsDialog(ctx: Ctx) -> impl IntoView {
         });
     };
     view! {
-        <Show when=move || ctx.show_downloads.get()>
-            <div class="overlay" on:keydown=move |ev: KeyboardEvent| if ev.key() == "Escape" { ctx.show_downloads.set(false) }>
+        <Show when=move || ctx.lib.transfers.shown.get()>
+            <div class="overlay" on:keydown=move |ev: KeyboardEvent| if ev.key() == "Escape" { ctx.lib.transfers.shown.set(false) }>
                 <div class="dialog wide" role="dialog" aria-modal="true" aria-label="Downloads">
                     <div class="dlg-head">
                         <h2>"Downloads"</h2>
                         <div class="dlg-head-acts">
                             <button class="btn" on:click=open>"Open folder"</button>
                             <button class="icon-btn" aria-label="Close" title="Close" autofocus=true
-                                on:click=move |_| ctx.show_downloads.set(false)>
+                                on:click=move |_| ctx.lib.transfers.shown.set(false)>
                                 <Icon d=icons::CLOSE />
                             </button>
                         </div>
                     </div>
-                    <div class="dl-list">
-                        <Show when=move || ctx.downloads.with(|d| d.is_empty())>
-                            <p class="muted">"Files you save appear here."</p>
-                        </Show>
-                        <For each=move || ctx.downloads.get() key=|d| d.id.clone() children=move |d| {
-                            let (d1, d2, d3, d4) = (d.clone(), d.clone(), d.clone(), d.clone());
-                            view! {
-                                <div class="dl"
-                                    class:done=move || d1.state.get() == DlState::Done
-                                    class:failed=move || matches!(d1.state.get(), DlState::Failed(_))>
-                                    <div class="name" title=d.dest.clone()>{d.name.clone()}</div>
-                                    <div class="bar"><div style:width=move || format!("{}%", d2.percent().unwrap_or(0.0))></div></div>
-                                    <div class="state" title=move || match d4.state.get() { DlState::Failed(e) => e, _ => String::new() }>
-                                        {move || match d3.state.get() {
-                                            DlState::Done => format!("Done, {}", human(d3.done.get())),
-                                            DlState::Failed(_) => "Failed".to_string(),
-                                            DlState::Running => {
-                                                let amount = match (d3.percent(), d3.total.get()) {
-                                                    (Some(p), Some(t)) => format!("{p:.0}% of {}", human(t)),
-                                                    _ if d3.done.get() > 0 => human(d3.done.get()),
-                                                    _ => "Starting…".to_string(),
-                                                };
-                                                match d3.speed_text() {
-                                                    Some(s) => format!("{amount}, {s}"),
-                                                    None => amount,
-                                                }
-                                            }
-                                        }}
-                                    </div>
-                                </div>
-                            }
-                        } />
-                    </div>
+                    <TransferList list=ctx.lib.transfers />
                 </div>
             </div>
         </Show>
@@ -1042,7 +1069,7 @@ fn PasswordDialog(ctx: Ctx) -> impl IntoView {
         <Show when=move || ctx.login_for.with(|s| s.is_some())>
             <div class="overlay">
                 <form class="dialog" role="dialog" aria-modal="true" aria-labelledby="pw-title"
-                    on:keydown=move |ev: KeyboardEvent| if ev.key() == "Escape" { ctx.login_for.set(None) }
+                    on:keydown=move |ev: KeyboardEvent| if ev.key() == "Escape" { ctx.close_login() }
                     on:submit=move |ev| {
                         ev.prevent_default();
                         if locked().is_some() || password.with_untracked(|p| p.is_empty()) {
@@ -1070,51 +1097,12 @@ fn PasswordDialog(ctx: Ctx) -> impl IntoView {
                         None => view! { <p class="error" role="alert">{move || ctx.login_error.get()}</p> }.into_any(),
                     }}
                     <div class="dlg-actions">
-                        <button type="button" class="btn" on:click=move |_| ctx.login_for.set(None)>"Cancel"</button>
+                        <button type="button" class="btn" on:click=move |_| ctx.close_login()>"Cancel"</button>
                         <button class="btn primary" disabled=move || ctx.login_busy.get() || locked().is_some()>
                             {move || if ctx.login_busy.get() { "Checking…" } else { "Open" }}
                         </button>
                     </div>
                 </form>
-            </div>
-        </Show>
-    }
-}
-
-#[component]
-fn Player(ctx: Ctx) -> impl IntoView {
-    let copy_label = RwSignal::new("Copy stream link");
-    let copy = move |_| {
-        let Some((_, url)) = ctx.player.get_untracked() else { return };
-        spawn_local(async move {
-            let ok = match web_sys::window() {
-                Some(w) => wasm_bindgen_futures::JsFuture::from(w.navigator().clipboard().write_text(&url)).await.is_ok(),
-                None => false,
-            };
-            copy_label.set(if ok { "Copied" } else { "Couldn't copy" });
-        });
-    };
-    let close = move || {
-        copy_label.set("Copy stream link");
-        ctx.player.set(None);
-    };
-    view! {
-        <Show when=move || ctx.player.with(|p| p.is_some())>
-            <div class="overlay" on:keydown=move |ev: KeyboardEvent| if ev.key() == "Escape" { close() }>
-                <div class="dialog wide" role="dialog" aria-modal="true" aria-labelledby="player-title">
-                    <div class="dlg-head">
-                        <h2 id="player-title">{move || ctx.player.with(|p| p.as_ref().map(|p| p.0.clone()).unwrap_or_default())}</h2>
-                        <button class="icon-btn" title="Close" aria-label="Close player" on:click=move |_| close()>
-                            <Icon d=icons::CLOSE />
-                        </button>
-                    </div>
-                    <video controls=true autoplay=true src=move || ctx.player.with(|p| p.as_ref().map(|p| p.1.clone()).unwrap_or_default())></video>
-                    <p class="player-hint">
-                        "Won't play? Some formats like MKV need VLC. "
-                        <button class="text-btn" on:click=copy>{move || copy_label.get()}</button>
-                        " and open it in VLC with Media › Open Network Stream."
-                    </p>
-                </div>
             </div>
         </Show>
     }

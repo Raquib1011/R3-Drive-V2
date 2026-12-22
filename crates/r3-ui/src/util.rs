@@ -2,6 +2,60 @@
 
 use leptos::prelude::*;
 
+use crate::api::Entry;
+
+/// The folder above ("" is the shared folder itself, which has none).
+pub fn parent(path: &str) -> Option<&str> {
+    (!path.is_empty()).then(|| path.rsplit_once('/').map_or("", |(above, _)| above))
+}
+
+/// The folders passed through on the way to the open one, as last seen. Going
+/// back shows them at once, without waiting for a PC that may be gone.
+#[derive(Default)]
+pub struct Trail(Vec<(String, Vec<Entry>)>);
+
+impl Trail {
+    /// Notes the folder now open; only it and those above it are kept.
+    pub fn enter(&mut self, path: &str, entries: Vec<Entry>) {
+        let above = |p: &str| p.is_empty() || path.strip_prefix(p).is_some_and(|rest| rest.starts_with('/'));
+        self.0.retain(|(p, _)| p != path && above(p));
+        self.0.push((path.to_string(), entries));
+    }
+
+    pub fn get(&self, path: &str) -> Option<Vec<Entry>> {
+        self.0.iter().find(|(p, _)| p == path).map(|(_, e)| e.clone())
+    }
+
+    pub fn clear(&mut self) {
+        self.0.clear();
+    }
+}
+
+/// A name inside a folder ("" is the shared folder itself).
+pub fn join(folder: &str, name: &str) -> String {
+    if folder.is_empty() { name.to_string() } else { format!("{folder}/{name}") }
+}
+
+/// "Can't reach ...: timed out" and the like: the PC never answered.
+pub fn unreachable(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    // "not permitted": Android blocking the local network for this app.
+    ["timed out", "refused", "unreachable", "no route", "network error", "not permitted", "permission denied"]
+        .iter()
+        .any(|s| m.contains(s))
+}
+
+/// The PC answered, but this device is no longer logged in to the folder.
+pub fn logged_out(msg: &str) -> bool {
+    let m = msg.to_lowercase();
+    m.contains("not logged in") || m.contains("session expired")
+}
+
+/// Said when a PC that was open stops answering.
+pub const PC_GONE: &str = "The PC stopped sharing, or one of you left the Wi-Fi. Open it again when it's back.";
+/// Said when the PC ended the login (sharing was restarted or changed).
+pub const LOGGED_OUT: &str = "This folder was closed on the PC. Enter its password to open it again.";
+
 pub fn human(bytes: u64) -> String {
     const UNITS: [&str; 5] = ["B", "KB", "MB", "GB", "TB"];
     let mut v = bytes as f64;
@@ -46,6 +100,12 @@ pub fn with_hint(msg: String) -> String {
 /// Seconds as m:ss, for countdowns ("4:05").
 pub fn clock(secs: u64) -> String {
     format!("{}:{:02}", secs / 60, secs % 60)
+}
+
+/// Seconds as m:ss or h:mm:ss, for a place in a film ("1:04:05").
+pub fn clock_long(secs: f64) -> String {
+    let s = secs.max(0.0) as u64;
+    if s < 3600 { clock(s) } else { format!("{}:{:02}:{:02}", s / 3600, s % 3600 / 60, s % 60) }
 }
 
 /// Roughly how long is left, in words ("about 3 min").
@@ -112,15 +172,183 @@ const AUDIO_EXT: &[&str] = &["mp3", "m4a", "aac", "ogg", "oga", "opus", "wav", "
 const IMAGE_EXT: &[&str] = &["jpg", "jpeg", "png", "gif", "webp", "bmp", "heic", "heif", "avif", "tif", "tiff"];
 const TEXT_EXT: &[&str] = &[
     "txt", "md", "srt", "ass", "ssa", "vtt", "sub", "nfo", "log", "csv", "json", "xml", "ini", "cfg", "yaml", "yml",
-    "toml", "pdf", "doc", "docx", "odt", "rtf",
+    "toml", "html", "css", "js", "rs", "py", "c", "cpp", "h", "java", "kt", "sh", "bat", "cmd", "ps1", "pdf", "doc", "docx",
+    "odt", "rtf",
 ];
+/// Documents that aren't plain text.
+const NOT_PLAIN: &[&str] = &["pdf", "doc", "docx", "odt", "rtf"];
+const SUBTITLE_EXT: &[&str] = &["srt", "vtt", "ass", "ssa"];
+
+fn ext(name: &str) -> String {
+    name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default()
+}
+
+/// How the app shows a file itself, without saving it.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ViewAs {
+    Photo,
+    Text,
+    Pdf,
+}
+
+pub fn view_as(name: &str) -> Option<ViewAs> {
+    let ext = ext(name);
+    match Kind::of(name, false) {
+        Kind::Image => Some(ViewAs::Photo),
+        Kind::Text if ext == "pdf" => Some(ViewAs::Pdf),
+        Kind::Text if !NOT_PLAIN.contains(&ext.as_str()) => Some(ViewAs::Text),
+        _ => None,
+    }
+}
+
+// ---------- order ----------
+
+#[derive(Clone, Copy, PartialEq)]
+pub enum Sort {
+    Name,
+    Size,
+    Newest,
+}
+
+impl Sort {
+    pub fn from_value(v: &str) -> Self {
+        match v {
+            "size" => Sort::Size,
+            "newest" => Sort::Newest,
+            _ => Sort::Name,
+        }
+    }
+}
+
+/// Letters and numbers in turn: "E10" is "E", 10.
+fn parts(s: &str) -> Vec<Result<u64, String>> {
+    let mut out: Vec<Result<u64, String>> = Vec::new();
+    for c in s.chars().flat_map(char::to_lowercase) {
+        match (c.to_digit(10), out.last_mut()) {
+            (Some(d), Some(Ok(n))) => *n = n.saturating_mul(10).saturating_add(d as u64),
+            (Some(d), _) => out.push(Ok(d as u64)),
+            (None, Some(Err(t))) => t.push(c),
+            (None, _) => out.push(Err(c.to_string())),
+        }
+    }
+    out
+}
+
+/// The order people expect: "Episode 2" before "Episode 10".
+pub fn natural_cmp(a: &str, b: &str) -> std::cmp::Ordering {
+    parts(a).cmp(&parts(b)).then_with(|| a.cmp(b))
+}
+
+/// Is `next` a later one of the same series? Up to the first difference the
+/// names are the same, and that difference is a bigger number.
+pub fn same_series(name: &str, next: &str) -> bool {
+    let (a, b) = (parts(name), parts(next));
+    match a.iter().zip(&b).find(|(x, y)| x != y) {
+        Some((Ok(x), Ok(y))) => x < y,
+        _ => false,
+    }
+}
+
+/// The episode that comes after this one in its folder.
+pub fn episode_after(name: &str, entries: &[Entry]) -> Option<String> {
+    entries
+        .iter()
+        .filter(|e| !e.is_dir && Kind::of(&e.name, false) == Kind::Video && same_series(name, &e.name))
+        .map(|e| e.name.clone())
+        .min_by(|a, b| natural_cmp(a, b))
+}
+
+/// A folder's entries: folders first, then in this order, only those whose
+/// name contains `filter`.
+pub fn arrange(entries: &[Entry], filter: &str, sort: Sort) -> Vec<Entry> {
+    let filter = filter.trim().to_lowercase();
+    let mut list: Vec<Entry> =
+        entries.iter().filter(|e| filter.is_empty() || e.name.to_lowercase().contains(&filter)).cloned().collect();
+    list.sort_by(|a, b| {
+        b.is_dir
+            .cmp(&a.is_dir)
+            .then_with(|| match sort {
+                Sort::Name => std::cmp::Ordering::Equal,
+                Sort::Size => b.size.cmp(&a.size),
+                Sort::Newest => b.modified.cmp(&a.modified),
+            })
+            .then_with(|| natural_cmp(&a.name, &b.name))
+    });
+    list
+}
+
+// ---------- subtitles ----------
+
+/// A subtitle file that belongs to a film.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Subtitle {
+    pub name: String,
+    pub label: String,
+    /// "en", if the name says so.
+    pub lang: String,
+}
+
+const LANGUAGES: &[(&str, &str, &str)] = &[
+    ("en", "eng", "English"), ("es", "spa", "Spanish"), ("fr", "fre", "French"), ("de", "ger", "German"),
+    ("it", "ita", "Italian"), ("pt", "por", "Portuguese"), ("nl", "dut", "Dutch"), ("sv", "swe", "Swedish"),
+    ("pl", "pol", "Polish"), ("ru", "rus", "Russian"), ("uk", "ukr", "Ukrainian"), ("tr", "tur", "Turkish"),
+    ("ar", "ara", "Arabic"), ("fa", "per", "Persian"), ("hi", "hin", "Hindi"), ("bn", "ben", "Bengali"),
+    ("ur", "urd", "Urdu"), ("ta", "tam", "Tamil"), ("id", "ind", "Indonesian"), ("ms", "may", "Malay"),
+    ("vi", "vie", "Vietnamese"), ("th", "tha", "Thai"), ("ja", "jpn", "Japanese"), ("ko", "kor", "Korean"),
+    ("zh", "chi", "Chinese"),
+];
+
+/// "s02e05" in a name.
+fn episode_tag(name: &str) -> Option<(u64, u64)> {
+    parts(name).windows(4).find_map(|w| match w {
+        [Err(s), Ok(season), Err(e), Ok(episode)] if s.ends_with('s') && e == "e" => Some((*season, *episode)),
+        _ => None,
+    })
+}
+
+/// The subtitle files in the folder that belong to a film: the same name
+/// (with a language after it), or the same episode.
+pub fn subtitles_for(film: &str, entries: &[Entry]) -> Vec<Subtitle> {
+    let stem = |n: &str| n.rsplit_once('.').map_or(n, |(s, _)| s).to_lowercase();
+    let film_stem = stem(film);
+    let tag = episode_tag(film);
+    let mut list: Vec<Subtitle> = entries
+        .iter()
+        .filter(|e| !e.is_dir && SUBTITLE_EXT.contains(&ext(&e.name).as_str()))
+        .filter_map(|e| {
+            let s = stem(&e.name);
+            let rest = match s.strip_prefix(&film_stem) {
+                Some(rest) if rest.chars().next().is_none_or(|c| !c.is_alphanumeric()) => rest.to_string(),
+                _ if tag.is_some() && tag == episode_tag(&e.name) => {
+                    s.rsplit_once(['.', '_']).map(|(_, last)| last.to_string()).unwrap_or_default()
+                }
+                _ => return None,
+            };
+            let words: Vec<&str> = rest.split(|c: char| !c.is_alphanumeric()).filter(|w| !w.is_empty()).collect();
+            let known = LANGUAGES.iter().find(|(a, b, n)| words.iter().any(|w| w == a || w == b || n.eq_ignore_ascii_case(w)));
+            let extra = ["forced", "sdh"].iter().find(|x| words.contains(x));
+            let label = known.map_or("Subtitles", |l| l.2).to_string();
+            let label = extra.map_or(label.clone(), |x| format!("{label} ({x})"));
+            Some(Subtitle { name: e.name.clone(), label, lang: known.map_or("", |l| l.0).to_string() })
+        })
+        .collect();
+    list.sort_by(|a, b| natural_cmp(&a.name, &b.name));
+    // Two with the same label: tell them apart.
+    for i in 1..list.len() {
+        let same = list[..i].iter().filter(|s| s.label.split(" #").next() == Some(list[i].label.as_str())).count();
+        if same > 0 {
+            list[i].label = format!("{} #{}", list[i].label, same + 1);
+        }
+    }
+    list
+}
 
 impl Kind {
     pub fn of(name: &str, is_dir: bool) -> Self {
         if is_dir {
             return Kind::Folder;
         }
-        let ext = name.rsplit_once('.').map(|(_, e)| e.to_ascii_lowercase()).unwrap_or_default();
+        let ext = ext(name);
         let is = |list: &[&str]| list.contains(&ext.as_str());
         if is(VIDEO_EXT) {
             Kind::Video
@@ -185,6 +413,11 @@ pub mod icons {
     pub const UP: &str = r#"<path d="M12 19V6m-5 5l5-5 5 5"/>"#;
     pub const CLOSE: &str = r#"<path d="M6 6l12 12M18 6L6 18"/>"#;
     pub const PLUS: &str = r#"<path d="M12 5v14M5 12h14"/>"#;
+    pub const MINUS: &str = r#"<path d="M5 12h14"/>"#;
+    pub const FORWARD: &str = r#"<path d="M9 6l6 6-6 6"/>"#;
+    pub const PREVIOUS: &str = r#"<path d="M18 6v12l-9-6zM6 6v12"/>"#;
+    pub const NEXT: &str = r#"<path d="M6 6v12l9-6zM18 6v12"/>"#;
+    pub const CHECK: &str = r#"<path d="M5 12.5l4.5 4.5L19 7.5"/>"#;
     pub const REFRESH: &str = r#"<path d="M19 12a7 7 0 1 1-2.05-4.95M19 5v4h-4"/>"#;
     pub const SIGNAL: &str = r#"<path d="M5 12.5a7 7 0 0 1 14 0M8 12.5a4 4 0 0 1 8 0"/><circle cx="12" cy="12.5" r="1.2"/>"#;
     pub const BACK: &str = r#"<path d="M15 6l-6 6 6 6"/>"#;
@@ -273,6 +506,27 @@ mod tests {
     use super::*;
 
     #[test]
+    fn going_back_needs_no_pc() {
+        assert_eq!((parent("a/b/c"), parent("a"), parent("")), (Some("a/b"), Some(""), None));
+        let list = |n: &str| vec![Entry { name: n.into(), is_dir: true, size: 0, modified: None }];
+        let mut t = Trail::default();
+        t.enter("", list("a"));
+        t.enter("a", list("b"));
+        t.enter("a/b", list("c"));
+        assert!(t.get("a") == Some(list("b")) && t.get("") == Some(list("a")));
+        // Another branch: what isn't above it is dropped ("a" isn't above "ab").
+        t.enter("ab", list("x"));
+        assert!(t.get("a").is_none() && t.get("a/b").is_none() && t.get("").is_some());
+    }
+
+    #[test]
+    fn tells_a_missing_pc_from_a_closed_folder() {
+        assert!(unreachable("network error: timed out") && !logged_out("network error: timed out"));
+        assert!(logged_out("not logged in, or the session expired") && logged_out("Not logged in."));
+        assert!(!unreachable("not found") && !logged_out("not found"));
+    }
+
+    #[test]
     fn a_folder_colour_comes_from_the_first_byte_of_its_id() {
         // 0x7e = 126, 126 % 6 = 0 -> colour 1
         assert_eq!(folder_colour("7e3ac109-f452-4b8d-a7e2-3f98050ebb4d"), 1);
@@ -302,6 +556,64 @@ mod tests {
         assert_eq!(time_left(20.0), "under a minute");
         assert_eq!(time_left(95.0), "2 min");
         assert_eq!(time_left(3725.0), "1 h 2 min");
+    }
+
+    fn files(names: &[&str]) -> Vec<Entry> {
+        names.iter().map(|n| Entry { name: n.to_string(), is_dir: false, size: 1, modified: None }).collect()
+    }
+
+    #[test]
+    fn episodes_come_in_order() {
+        let mut v = ["E10", "e2", "E1", "E02b", "Extra"];
+        v.sort_by(|a, b| natural_cmp(a, b));
+        assert_eq!(v, ["E1", "e2", "E02b", "E10", "Extra"]);
+        assert!(same_series("Show.S01E09.1080p.mkv", "Show.S01E10.1080p.mkv"));
+        assert!(same_series("01 - Pilot.mkv", "02 - Later.mkv"));
+        assert!(!same_series("Alien (1979).mkv", "Aliens (1986).mkv"));
+        assert!(!same_series("E02.mkv", "E01.mkv") && !same_series("a.mkv", "a.mkv"));
+        let list = files(&["S01E03.mkv", "S01E02.srt", "S01E02.mkv", "S01E01.mkv"]);
+        assert_eq!(episode_after("S01E01.mkv", &list).as_deref(), Some("S01E02.mkv"));
+        assert_eq!(episode_after("S01E03.mkv", &list), None);
+    }
+
+    #[test]
+    fn lists_are_searched_and_sorted() {
+        let mut v = files(&["b.txt", "a10.txt", "a9.txt"]);
+        v.push(Entry { name: "Z".into(), is_dir: true, size: 0, modified: None });
+        v[0].size = 50;
+        let names = |f: &str, s: Sort| arrange(&v, f, s).into_iter().map(|e| e.name).collect::<Vec<_>>();
+        assert_eq!(names("", Sort::Name), ["Z", "a9.txt", "a10.txt", "b.txt"]);
+        assert_eq!(names("", Sort::Size), ["Z", "b.txt", "a9.txt", "a10.txt"]);
+        assert_eq!(names(" A1 ", Sort::Newest), ["a10.txt"]);
+    }
+
+    #[test]
+    fn finds_the_subtitles_of_a_film() {
+        let list = files(&[
+            "Film (2020).mkv", "Film (2020).srt", "Film (2020).en.srt", "Film (2020).eng.forced.srt", "Film (2020).bn.ass",
+            "Film (2020) 2.srt", "Film (2020)b.srt", "Other.srt", "Film (2020).nfo",
+        ]);
+        let found: Vec<(String, String)> = subtitles_for("Film (2020).mkv", &list).into_iter().map(|s| (s.label, s.lang)).collect();
+        let want = [("Subtitles", ""), ("Bengali", "bn"), ("English", "en"), ("English (forced)", "en"), ("Subtitles #2", "")];
+        for (label, lang) in want {
+            assert!(found.contains(&(label.into(), lang.into())), "{label} in {found:?}");
+        }
+        assert_eq!(found.len(), want.len());
+        let show = files(&["Show.S01E02.WEB.mkv", "show_s01e02_english.srt", "show_s01e03_english.srt"]);
+        let found = subtitles_for("Show.S01E02.WEB.mkv", &show);
+        assert!(found.len() == 1 && found[0].label == "English");
+    }
+
+    #[test]
+    fn knows_what_it_can_show() {
+        assert_eq!(view_as("IMG_1.HEIC"), Some(ViewAs::Photo));
+        assert_eq!(view_as("Manual.pdf"), Some(ViewAs::Pdf));
+        assert_eq!(view_as("notes.md"), Some(ViewAs::Text));
+        for other in ["letter.docx", "setup.exe", "film.mkv", "README"] {
+            assert_eq!(view_as(other), None, "{other}");
+        }
+        assert_eq!((clock_long(65.4), clock_long(3845.0)), ("1:05".into(), "1:04:05".into()));
+        assert_eq!((join("", "a"), join("x/y", "a")), ("a".into(), "x/y/a".into()));
     }
 
     #[test]

@@ -13,7 +13,7 @@ use axum::{
     extract::{ConnectInfo, Path as AxPath, Query, Request, State},
     http::{header, HeaderMap, HeaderValue, StatusCode},
     response::{IntoResponse, Response},
-    routing::{get, post},
+    routing::{get, post, put},
     Json, Router,
 };
 use hyper::body::{Frame, SizeHint};
@@ -29,8 +29,10 @@ use crate::{
         b64, unb64, Alive, AuthError, AuthParams, AuthState, FinishRequest, FinishResponse, StartRequest,
         StartResponse,
     },
+    inbox::{Inbox, InboxError},
     safe_path::{self, PathError},
     share::{Share, ShareInfo},
+    thumbs::{self, Thumbs},
     tls::Fingerprint,
 };
 
@@ -39,6 +41,8 @@ pub struct AppState {
     shares: Arc<RwLock<HashMap<Uuid, Share>>>,
     auth: Arc<AuthState>,
     activity: Arc<Activity>,
+    thumbs: Arc<Thumbs>,
+    inbox: Inbox,
 }
 
 impl AppState {
@@ -48,6 +52,8 @@ impl AppState {
             shares: Arc::new(RwLock::new(by_id(shares))),
             auth: Arc::new(AuthState::new(fingerprint)),
             activity: Arc::new(Activity::default()),
+            thumbs: Arc::new(Thumbs::default()),
+            inbox: Inbox::default(),
         }
     }
 
@@ -58,6 +64,11 @@ impl AppState {
     /// Who is using the shares right now (for this PC's own screen only).
     pub fn activity(&self) -> Arc<Activity> {
         self.activity.clone()
+    }
+
+    /// Files people have sent to this PC.
+    pub fn inbox(&self) -> Inbox {
+        self.inbox.clone()
     }
 
     /// Changes what is shared without disturbing anyone else: devices stay
@@ -100,6 +111,8 @@ pub fn router(state: AppState) -> Router {
         .route("/api/shares/{id}/auth/logout", post(auth_logout))
         .route("/api/shares/{id}/list", get(list_dir))
         .route("/api/shares/{id}/file/{*path}", get(get_file))
+        .route("/api/shares/{id}/thumb/{*path}", get(get_thumb))
+        .route("/api/shares/{id}/inbox/{name}", put(put_inbox))
         .with_state(state)
 }
 
@@ -209,6 +222,8 @@ pub enum ApiError {
     WrongPassword { attempts_left: u32 },
     Locked { retry_after_secs: u64 },
     TooManyRequests,
+    /// No room for a file sent to this PC.
+    Full,
     Internal,
 }
 
@@ -235,6 +250,7 @@ impl IntoResponse for ApiError {
                 (StatusCode::TOO_MANY_REQUESTS, "locked", None, Some(retry_after_secs))
             }
             ApiError::TooManyRequests => (StatusCode::TOO_MANY_REQUESTS, "too_many_requests", None, None),
+            ApiError::Full => (StatusCode::INSUFFICIENT_STORAGE, "full", None, None),
             ApiError::Internal => (StatusCode::INTERNAL_SERVER_ERROR, "internal", None, None),
         };
         let body = ErrorBody { error: error.to_string(), attempts_left, retry_after };
@@ -301,7 +317,7 @@ async fn list_shares(State(st): State<AppState>) -> Json<Vec<ShareInfo>> {
     let mut out: Vec<ShareInfo> = st
         .shares()
         .values()
-        .map(|s| ShareInfo { id: s.id, name: s.name.clone() })
+        .map(Share::info)
         .collect();
     out.sort_by_key(|s| s.name.to_lowercase());
     Json(out)
@@ -478,6 +494,64 @@ async fn get_file(
     Ok(res)
 }
 
+/// A small preview of a photo, film or PDF. 404 when there is none.
+async fn get_thumb(
+    State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxPath((id, rel)): AxPath<(Uuid, String)>,
+    headers: HeaderMap,
+) -> Result<Response, ApiError> {
+    let share = st.share(id)?;
+    let alive = authorize(&st, id, addr, &headers, None)?;
+    let path = tokio::task::spawn_blocking(move || safe_path::resolve(share.root(), &rel))
+        .await
+        .map_err(|_| ApiError::Internal)??;
+    if !thumbs::has_preview(&path) {
+        return Err(ApiError::NotFound);
+    }
+    let picture = st.thumbs.get(&path).await.ok_or(ApiError::NotFound)?;
+    if !alive.is_alive() {
+        return Err(ApiError::Unauthorized);
+    }
+    let mut res = ([(header::CONTENT_TYPE, "image/jpeg")], picture).into_response();
+    no_active_content(res.headers_mut());
+    Ok(res)
+}
+
+/// What a sent file was called in the end.
+#[derive(Debug, Serialize, Deserialize)]
+pub struct Sent {
+    pub name: String,
+}
+
+/// Takes a file into the owner's inbox, if the share has one.
+async fn put_inbox(
+    State(st): State<AppState>,
+    ConnectInfo(addr): ConnectInfo<SocketAddr>,
+    AxPath((id, name)): AxPath<(Uuid, String)>,
+    req: Request,
+) -> Result<Json<Sent>, ApiError> {
+    let share = st.share(id)?;
+    let alive = authorize(&st, id, addr, req.headers(), None)?;
+    let dir = share.inbox().ok_or(ApiError::NotFound)?.to_path_buf();
+    let len: u64 = req
+        .headers()
+        .get(header::CONTENT_LENGTH)
+        .and_then(|v| v.to_str().ok()?.parse().ok())
+        .ok_or(ApiError::BadRequest)?;
+    let ip = client_ip(addr);
+    st.activity.record(ip, id, Doing::sending(&name), Instant::now());
+    // Ends when the login does, or when the owner turns the inbox off.
+    let wanted = || alive.is_alive() && st.share(id).is_ok_and(|s| s.inbox() == Some(dir.as_path()));
+    let name = st.inbox.receive(&dir, &name, len, ip, req.into_body(), wanted).await.map_err(|e| match e {
+        InboxError::Busy => ApiError::TooManyRequests,
+        InboxError::Full => ApiError::Full,
+        InboxError::BadName | InboxError::Cut => ApiError::BadRequest,
+        InboxError::Disk => ApiError::Internal,
+    })?;
+    Ok(Json(Sent { name }))
+}
+
 /// A file being sent, for as long as the session that asked for it lasts.
 struct WhileAlive {
     inner: Body,
@@ -511,4 +585,6 @@ impl hyper::body::Body for WhileAlive {
 pub fn no_active_content(headers: &mut HeaderMap) {
     headers.insert(header::X_CONTENT_TYPE_OPTIONS, HeaderValue::from_static("nosniff"));
     headers.insert(header::CONTENT_SECURITY_POLICY, HeaderValue::from_static("sandbox"));
+    // Other people's files are not left behind in a browser cache.
+    headers.insert(header::CACHE_CONTROL, HeaderValue::from_static("no-store"));
 }

@@ -30,6 +30,8 @@ pub struct Share {
     pub name: String,
     root: PathBuf,
     verifier: PasswordVerifier,
+    /// Where files sent by people in this share go. `None`: sending is off.
+    inbox: Option<PathBuf>,
 }
 
 impl Share {
@@ -60,7 +62,7 @@ impl Share {
     ) -> Result<Self, ShareError> {
         let (name, root) = checked(name.into(), folder.as_ref())?;
         let verifier = PasswordVerifier::new(password, params)?;
-        Ok(Self { id, name, root, verifier })
+        Ok(Self { id, name, root, verifier, inbox: None })
     }
 
     /// The same share, keeping its id and password hash, with a new name or
@@ -68,7 +70,22 @@ impl Share {
     /// password again; the password itself was never kept.
     pub fn renamed(&self, name: impl Into<String>, folder: impl AsRef<Path>) -> Result<Self, ShareError> {
         let (name, root) = checked(name.into(), folder.as_ref())?;
-        Ok(Self { id: self.id, name, root, verifier: self.verifier.clone() })
+        Ok(Self { id: self.id, name, root, verifier: self.verifier.clone(), inbox: self.inbox.clone() })
+    }
+
+    /// Lets people in this share send files into `folder` (or not).
+    pub fn with_inbox(mut self, folder: Option<PathBuf>) -> Self {
+        self.inbox = folder;
+        self
+    }
+
+    pub fn inbox(&self) -> Option<&Path> {
+        self.inbox.as_deref()
+    }
+
+    /// What clients may see of it.
+    pub fn info(&self) -> ShareInfo {
+        ShareInfo { id: self.id, name: self.name.clone(), inbox: self.inbox.is_some() }
     }
 
     /// Same folder and same password: people logged in may stay when the
@@ -108,4 +125,7 @@ fn checked(name: String, folder: &Path) -> Result<(String, PathBuf), ShareError>
 pub struct ShareInfo {
     pub id: Uuid,
     pub name: String,
+    /// People in it can send files to the PC.
+    #[serde(default)]
+    pub inbox: bool,
 }

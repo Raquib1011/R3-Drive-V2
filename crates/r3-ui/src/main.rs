@@ -4,9 +4,14 @@
 
 mod api;
 mod connect;
+mod library;
 mod mobile;
+mod player;
 mod share;
+mod subs;
+mod transfers;
 mod util;
+mod viewer;
 
 use api::ServerStatus;
 use connect::{ConnectPage, ConnectRail, Ctx};
